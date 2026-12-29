@@ -69,6 +69,22 @@ def test_resolve_quality_rejects_unknown_value() -> None:
         resolve_quality({"quality": "ultra"})
 
 
+def test_resolve_quality_env_fallback_and_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SUBSHIM_ZVUK_QUALITY", "lossless")
+    assert resolve_quality({}) == Quality.LOSSLESS
+    assert resolve_quality({"extra": {"quality": "mid"}}) == Quality.MEDIUM
+    assert resolve_quality({"quality": "high"}) == Quality.HIGH
+    monkeypatch.setenv("SUBSHIM_ZVUK_QUALITY", "flac")
+    assert resolve_quality({}) == Quality.LOSSLESS
+    monkeypatch.setenv("SUBSHIM_ZVUK_QUALITY", "")
+    assert resolve_quality({}) == Quality.HIGH
+    monkeypatch.setenv("SUBSHIM_ZVUK_QUALITY", "ultra")
+    with pytest.raises(ZvukConfigError):
+        resolve_quality({})
+
+
 async def test_missing_token_raises_config_error_on_api_call() -> None:
     provider = ZvukProvider({})
     with pytest.raises(ZvukConfigError, match="SUBSHIM_ZVUK_TOKEN"):
@@ -201,7 +217,7 @@ def test_rate_limit_retry_after_fallback_and_cap() -> None:
     assert api._cooldown_seconds(-1) == 0
 
 
-async def test_cover_fetches_with_token_and_referer_headers() -> None:
+async def test_cover_fetches_with_token_and_without_root_referer() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -220,7 +236,7 @@ async def test_cover_fetches_with_token_and_referer_headers() -> None:
     assert request.url.path == "/static/cover.jpg"
     assert dict(request.url.params) == {"x": "1", "size": "1000x1000"}
     assert request.headers["X-Auth-Token"] == "secret-token"
-    assert request.headers["Referer"] == "https://zvuk.com/"
+    assert request.headers.get("Referer") is None
     assert request.headers["Origin"] == "https://zvuk.com"
     assert request.headers["User-Agent"].startswith("Mozilla/5.0")
     assert "secret-token" not in str(request.url)

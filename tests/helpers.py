@@ -62,9 +62,6 @@ class FakeZvukClient:
     async def get_track(self, track_id: Any) -> Any:
         return await self._record("get_track", track_id)
 
-    async def get_tracks(self, track_ids: Any) -> Any:
-        return await self._record("get_tracks", track_ids)
-
     async def get_release(self, release_id: Any) -> Any:
         return await self._record("get_release", release_id)
 
@@ -87,9 +84,6 @@ class FakeZvukClient:
     async def get_lyrics(self, track_id: Any) -> Any:
         return await self._record("get_lyrics", track_id)
 
-    async def get_collection(self) -> Any:
-        return await self._record("get_collection")
-
     async def get_user_playlists(self) -> Any:
         return await self._record("get_user_playlists")
 
@@ -108,15 +102,6 @@ class FakeZvukClient:
             limit=limit,
             offset=offset,
         )
-
-    async def get_liked_tracks(self) -> Any:
-        return await self._record("get_liked_tracks")
-
-    async def like_track(self, track_id: Any) -> Any:
-        return await self._record("like_track", track_id)
-
-    async def unlike_track(self, track_id: Any) -> Any:
-        return await self._record("unlike_track", track_id)
 
 
 def make_image(src: str = "/static/cover.jpg") -> Any:

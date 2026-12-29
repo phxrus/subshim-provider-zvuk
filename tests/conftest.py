@@ -9,3 +9,4 @@ import pytest
 def _clear_zvuk_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep unit tests isolated from a real token in the environment."""
     monkeypatch.delenv("SUBSHIM_ZVUK_TOKEN", raising=False)
+    monkeypatch.delenv("SUBSHIM_ZVUK_QUALITY", raising=False)

@@ -46,7 +46,6 @@ class ZvukProvider(MusicProvider):
     capabilities: ClassVar[frozenset[ProviderFeature]] = frozenset(
         {
             ProviderFeature.SEARCH,
-            ProviderFeature.SEARCH_OFFSETS,
             ProviderFeature.GET_TRACK,
             ProviderFeature.GET_ALBUM,
             ProviderFeature.GET_ARTIST,
@@ -54,8 +53,6 @@ class ZvukProvider(MusicProvider):
             ProviderFeature.COVER_ART,
             ProviderFeature.LYRICS,
             ProviderFeature.PLAYLISTS,
-            ProviderFeature.LIBRARY_TRACKS,
-            ProviderFeature.STARRED,
         }
     )
 
@@ -403,74 +400,6 @@ class ZvukProvider(MusicProvider):
                 ]
         return SearchResult(tracks=tracks, artists=artists, albums=albums)
 
-    async def search_page(
-        self,
-        query: str,
-        *,
-        song_count: int = 20,
-        song_offset: int = 0,
-        artist_count: int = 10,
-        artist_offset: int = 0,
-        album_count: int = 10,
-        album_offset: int = 0,
-    ) -> SearchResult:
-        """Return independently offset slices of search results.
-
-        ``zvuk-music`` 0.6.6 exposes a per-type ``limit`` but its cursor
-        variable names for artists/releases do not match the GraphQL query
-        (``artistCursor``/``releaseCursor`` instead of
-        ``artistsCursor``/``releasesCursor``). The provider therefore asks
-        for ``offset + count`` items per type and slices locally, which keeps
-        each type's offset independent (ADR-0026).
-        """
-        tracks: list[Track] = []
-        artists: list[Artist] = []
-        albums: list[Album] = []
-
-        if song_count > 0:
-            offset = max(song_offset, 0)
-            wanted = offset + song_count
-            result = await self._search_block(
-                query,
-                limit=wanted,
-                tracks=True,
-                artists=False,
-                releases=False,
-            )
-            block = getattr(result, "tracks", None) if result is not None else None
-            selected = self._items(block)[offset:wanted]
-            tracks = [self._to_track(raw) for raw in selected]
-
-        if artist_count > 0:
-            offset = max(artist_offset, 0)
-            wanted = offset + artist_count
-            result = await self._search_block(
-                query,
-                limit=wanted,
-                tracks=False,
-                artists=True,
-                releases=False,
-            )
-            block = getattr(result, "artists", None) if result is not None else None
-            selected = self._items(block)[offset:wanted]
-            artists = [self._to_artist(raw) for raw in selected]
-
-        if album_count > 0:
-            offset = max(album_offset, 0)
-            wanted = offset + album_count
-            result = await self._search_block(
-                query,
-                limit=wanted,
-                tracks=False,
-                artists=False,
-                releases=True,
-            )
-            block = getattr(result, "releases", None) if result is not None else None
-            selected = self._items(block)[offset:wanted]
-            albums = [self._to_album(raw) for raw in selected]
-
-        return SearchResult(tracks=tracks, artists=artists, albums=albums)
-
     # --- catalog ---------------------------------------------------------
 
     async def get_track(self, track_id: str) -> Track | None:
@@ -709,118 +638,6 @@ class ZvukProvider(MusicProvider):
         raw_tracks = await self._playlist_tracks(raw_id)
         entries = [self._to_track(item) for item in raw_tracks]
         return self._to_playlist(raw, entries=entries)
-
-    # --- library / starred ----------------------------------------------
-
-    async def get_all_artists(self) -> list[Artist]:
-        try:
-            collection = await self._api.get_collection()
-        except ZvukNotFoundError:
-            return []
-        if collection is None:
-            return []
-        artist_items = getattr(collection, "artists", None)
-        artist_ids: list[str] = []
-        seen_ids: set[str] = set()
-        if isinstance(artist_items, (list, tuple)):
-            for item in artist_items:
-                item_id = getattr(item, "id", None)
-                if item_id is None:
-                    continue
-                key = str(item_id)
-                if key and key not in seen_ids:
-                    seen_ids.add(key)
-                    artist_ids.append(key)
-        if not artist_ids:
-            return []
-        try:
-            raw_artists = await self._api.get_artists(artist_ids, with_releases=True)
-        except ZvukNotFoundError:
-            raw_artists = []
-        if not isinstance(raw_artists, (list, tuple)):
-            return []
-        artists_raw = [a for a in raw_artists if a is not None]
-        release_ids: list[str] = []
-        seen_releases: set[str] = set()
-        for artist_raw in artists_raw:
-            releases_raw = getattr(artist_raw, "releases", None)
-            if not isinstance(releases_raw, (list, tuple)):
-                continue
-            for release in releases_raw:
-                rid = getattr(release, "id", None)
-                if rid is None:
-                    continue
-                key = str(rid)
-                if key and key not in seen_releases:
-                    seen_releases.add(key)
-                    release_ids.append(key)
-        full_map: dict[str, Any] = {}
-        if release_ids:
-            try:
-                full_releases = await self._api.get_releases(release_ids)
-            except ZvukNotFoundError:
-                full_releases = []
-            if isinstance(full_releases, (list, tuple)):
-                for release in full_releases:
-                    if release is None:
-                        continue
-                    rid = getattr(release, "id", None)
-                    if rid is not None and str(rid):
-                        full_map[str(rid)] = release
-        return [
-            self._to_artist(artist_raw, releases_map=full_map)
-            for artist_raw in artists_raw
-        ]
-
-    async def get_starred(self) -> list[Track]:
-        try:
-            liked = await self._api.get_liked_tracks()
-        except ZvukNotFoundError:
-            return []
-        if not isinstance(liked, (list, tuple)):
-            return []
-        raw_ids: list[str] = []
-        seen: set[str] = set()
-        for item in liked:
-            item_id = getattr(item, "id", None)
-            if item_id is None:
-                continue
-            key = str(item_id)
-            if key and key not in seen:
-                seen.add(key)
-                raw_ids.append(key)
-        if not raw_ids:
-            return []
-        try:
-            full_tracks = await self._api.get_tracks(raw_ids)
-        except ZvukNotFoundError:
-            return []
-        if not isinstance(full_tracks, (list, tuple)):
-            return []
-        by_id: dict[str, Any] = {}
-        for track in full_tracks:
-            if track is None:
-                continue
-            tid = getattr(track, "id", None)
-            if tid is not None and str(tid):
-                by_id[str(tid)] = track
-        return [self._to_track(by_id[raw_id]) for raw_id in raw_ids if raw_id in by_id]
-
-    async def star(self, track_id: str) -> None:
-        raw_id = self._strip_id(track_id)
-        if not raw_id:
-            return
-        ok = await self._api.like_track(raw_id)
-        if not ok:
-            raise ZvukAPIError("Zvuk did not confirm adding the track to liked")
-
-    async def unstar(self, track_id: str) -> None:
-        raw_id = self._strip_id(track_id)
-        if not raw_id:
-            return
-        ok = await self._api.unlike_track(raw_id)
-        if not ok:
-            raise ZvukAPIError("Zvuk did not confirm removing the track from liked")
 
     async def close(self) -> None:
         await self._api.close()

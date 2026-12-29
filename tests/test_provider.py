@@ -12,7 +12,6 @@ from subshim.core.provider import CAPABILITY_METHOD_MAP, ProviderFeature
 from zvuk_music.exceptions import BotDetectedError, NotFoundError
 
 from subshim_provider_zvuk.api import (
-    ZvukAPIError,
     ZvukConfigError,
     ZvukUnavailableError,
 )
@@ -37,7 +36,6 @@ def test_declared_capabilities_are_implemented() -> None:
     expected = frozenset(
         {
             ProviderFeature.SEARCH,
-            ProviderFeature.SEARCH_OFFSETS,
             ProviderFeature.GET_TRACK,
             ProviderFeature.GET_ALBUM,
             ProviderFeature.GET_ARTIST,
@@ -45,8 +43,6 @@ def test_declared_capabilities_are_implemented() -> None:
             ProviderFeature.COVER_ART,
             ProviderFeature.LYRICS,
             ProviderFeature.PLAYLISTS,
-            ProviderFeature.LIBRARY_TRACKS,
-            ProviderFeature.STARRED,
         }
     )
     assert ZvukProvider.capabilities == expected
@@ -156,75 +152,6 @@ async def test_search_all_zero_counts_skips_api() -> None:
     assert result.artists == []
     assert result.albums == []
     assert fake.calls == []
-
-
-async def test_search_page_honors_independent_offsets_and_counts() -> None:
-    track_items = [make_track_raw(str(i), f"T{i}") for i in range(10)]
-    artist_items = [make_artist_raw(str(i), f"A{i}") for i in range(10)]
-    release_items = [make_release_raw(str(i), f"R{i}") for i in range(10)]
-
-    def search(
-        query: str,
-        *,
-        limit: int = 20,
-        tracks: bool = True,
-        artists: bool = True,
-        releases: bool = True,
-        **kwargs: Any,
-    ) -> Any:
-        return make_search(
-            tracks=track_items if tracks else None,
-            artists=artist_items if artists else None,
-            releases=release_items if releases else None,
-        )
-
-    provider, fake = _provider(search=search)
-    result = await provider.search_page(
-        "q",
-        song_count=2,
-        song_offset=3,
-        artist_count=0,
-        artist_offset=9,
-        album_count=1,
-        album_offset=4,
-    )
-    assert [t.title for t in result.tracks] == ["T3", "T4"]
-    assert result.artists == []
-    assert [a.title for a in result.albums] == ["R4"]
-    assert [call[0] for call in fake.calls].count("search") == 2
-    track_call, release_call = fake.calls[1], fake.calls[2]
-    assert track_call[2]["limit"] == 5
-    assert track_call[2]["tracks"] is True
-    assert track_call[2]["artists"] is False
-    assert release_call[2]["limit"] == 5
-    assert release_call[2]["releases"] is True
-    assert release_call[2]["tracks"] is False
-
-
-async def test_search_page_negative_offset_clamps_and_zero_counts_skip() -> None:
-    track_items = [make_track_raw(str(i), f"T{i}") for i in range(5)]
-    provider, fake = _provider(
-        search=lambda *_args, **_kwargs: make_search(tracks=track_items)
-    )
-    result = await provider.search_page(
-        "q",
-        song_count=2,
-        song_offset=-4,
-        artist_count=0,
-        album_count=0,
-    )
-    assert [t.title for t in result.tracks] == ["T0", "T1"]
-    assert fake.calls[1][2]["limit"] == 2
-    assert len(fake.calls) == 2
-
-    provider2, fake2 = _provider(search=make_search(tracks=[]))
-    empty = await provider2.search_page(
-        "q", song_count=0, artist_count=0, album_count=0
-    )
-    assert empty.tracks == []
-    assert empty.artists == []
-    assert empty.albums == []
-    assert fake2.calls == []
 
 
 async def test_get_track_strips_prefix_and_handles_not_found() -> None:
@@ -489,104 +416,6 @@ async def test_get_playlist_hydrates_tracks_with_paging() -> None:
     assert await missing.get_playlist("zvuk:404") is None
     none_provider, _ = _provider(get_playlist=None)
     assert await none_provider.get_playlist("zvuk:404") is None
-
-
-async def test_get_all_artists_builds_hierarchy() -> None:
-    release = make_release_raw(
-        "10",
-        "Album One",
-        tracks=[
-            make_simple_track("101", "First"),
-            make_simple_track("102", "Second"),
-        ],
-    )
-    artist_one = make_artist_raw(
-        "20", "Artist One", releases=[SimpleNamespace(id="10")]
-    )
-    artist_two = make_artist_raw("21", "Artist Two", releases=[])
-    provider, fake = _provider(
-        get_collection=SimpleNamespace(
-            artists=[
-                SimpleNamespace(id="20"),
-                SimpleNamespace(id="21"),
-                SimpleNamespace(id="20"),
-            ]
-        ),
-        get_artists=[artist_one, artist_two],
-        get_releases=[release],
-    )
-    artists = await provider.get_all_artists()
-    assert [a.id for a in artists] == ["zvuk:20", "zvuk:21"]
-    assert artists[0].name == "Artist One"
-    assert artists[0].album_count == 1
-    assert artists[0].track_count == 2
-    assert len(artists[0].albums) == 1
-    assert artists[0].albums[0].tracks[0].title == "First"
-    assert artists[1].albums == []
-    assert fake.calls[2] == (
-        "get_artists",
-        (["20", "21"],),
-        {"with_releases": True},
-    )
-    assert fake.calls[3] == ("get_releases", (["10"],), {})
-
-
-async def test_get_all_artists_empty_collection() -> None:
-    provider, fake = _provider(get_collection=None)
-    assert await provider.get_all_artists() == []
-    assert fake.call_names() == ["init", "get_collection"]
-
-    empty, fake_empty = _provider(get_collection=SimpleNamespace(artists=[]))
-    assert await empty.get_all_artists() == []
-    assert fake_empty.call_names().count("get_artists") == 0
-
-    missing, _ = _provider(get_collection=NotFoundError("missing"))
-    assert await missing.get_all_artists() == []
-
-
-async def test_get_starred_hydrates_ids_in_liked_order() -> None:
-    provider, fake = _provider(
-        get_liked_tracks=[
-            SimpleNamespace(id="102"),
-            SimpleNamespace(id="101"),
-        ],
-        get_tracks=[
-            make_track_raw("101", "One"),
-            make_track_raw("102", "Two"),
-        ],
-    )
-    tracks = await provider.get_starred()
-    assert [t.id for t in tracks] == ["zvuk:102", "zvuk:101"]
-    assert [t.title for t in tracks] == ["Two", "One"]
-    assert fake.calls[2] == (
-        "get_tracks",
-        (["102", "101"],),
-        {},
-    )
-
-    empty, fake_empty = _provider(get_liked_tracks=[])
-    assert await empty.get_starred() == []
-    assert fake_empty.call_names().count("get_tracks") == 0
-    missing, _ = _provider(get_liked_tracks=NotFoundError("missing"))
-    assert await missing.get_starred() == []
-
-
-async def test_star_and_unstar_call_library_mutations() -> None:
-    provider, fake = _provider(like_track=True, unlike_track=True)
-    await provider.star("zvuk:100")
-    await provider.unstar("zvuk:100")
-    assert fake.calls[1] == ("like_track", ("100",), {})
-    assert fake.calls[2] == ("unlike_track", ("100",), {})
-
-    await provider.star("")
-    await provider.unstar("")
-    assert len(fake.calls) == 3
-
-    rejected, _ = _provider(like_track=False, unlike_track=False)
-    with pytest.raises(ZvukAPIError):
-        await rejected.star("zvuk:100")
-    with pytest.raises(ZvukAPIError):
-        await rejected.unstar("zvuk:100")
 
 
 async def test_stream_missing_token_is_config_error() -> None:

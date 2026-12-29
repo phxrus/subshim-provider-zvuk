@@ -33,6 +33,7 @@ from zvuk_music.exceptions import (
 )
 
 __all__ = [
+    "ENV_QUALITY",
     "ENV_TOKEN",
     "ZvukAPI",
     "ZvukAPIError",
@@ -47,6 +48,7 @@ __all__ = [
 ]
 
 ENV_TOKEN = "SUBSHIM_ZVUK_TOKEN"  # noqa: S105 - env var name, not a secret
+ENV_QUALITY = "SUBSHIM_ZVUK_QUALITY"
 
 _REQUEST_RATE_LIMIT = 5
 _DEFAULT_RETRY_AFTER_SECONDS = 60
@@ -127,12 +129,18 @@ def resolve_token(config: dict[str, Any]) -> str | None:
 
 
 def resolve_quality(config: dict[str, Any]) -> Quality:
-    """Resolve the provider-only default stream quality preference."""
+    """Resolve the provider-only default stream quality preference.
+
+    Precedence: ``config["quality"]`` / ``config["extra"]["quality"]``,
+    then ``SUBSHIM_ZVUK_QUALITY``, then default ``high``.
+    """
     raw: Any = config.get("quality")
     extra = config.get("extra")
     if raw is None and isinstance(extra, dict):
         raw = extra.get("quality")
     if raw is None:
+        raw = os.environ.get(ENV_QUALITY)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
         return Quality.HIGH
     if isinstance(raw, Quality):
         return raw
@@ -308,10 +316,6 @@ class ZvukAPI:
         client = await self._get_client()
         return await self._guarded(client.get_track(raw_id))
 
-    async def get_tracks(self, raw_ids: list[str]) -> Any:
-        client = await self._get_client()
-        return await self._guarded(client.get_tracks(raw_ids))
-
     async def get_album(self, raw_id: str) -> Any:
         client = await self._get_client()
         return await self._guarded(client.get_release(raw_id))
@@ -336,10 +340,6 @@ class ZvukAPI:
         client = await self._get_client()
         return await self._guarded(client.get_lyrics(raw_id))
 
-    async def get_collection(self) -> Any:
-        client = await self._get_client()
-        return await self._guarded(client.get_collection())
-
     async def get_user_playlists(self) -> Any:
         client = await self._get_client()
         return await self._guarded(client.get_user_playlists())
@@ -358,30 +358,19 @@ class ZvukAPI:
             client.get_playlist_tracks(raw_id, limit=limit, offset=offset)
         )
 
-    async def get_liked_tracks(self) -> Any:
-        client = await self._get_client()
-        return await self._guarded(client.get_liked_tracks())
-
-    async def like_track(self, raw_id: str) -> bool:
-        client = await self._get_client()
-        result = await self._guarded(client.like_track(raw_id))
-        return bool(result)
-
-    async def unlike_track(self, raw_id: str) -> bool:
-        client = await self._get_client()
-        result = await self._guarded(client.unlike_track(raw_id))
-        return bool(result)
-
     # --- media requests --------------------------------------------------
 
-    def _media_headers(self, *, include_token: bool) -> dict[str, str]:
+    def _media_headers(
+        self, *, include_token: bool, referer: str | None = None
+    ) -> dict[str, str]:
         headers = {
             "User-Agent": _BROWSER_USER_AGENT,
             "Accept": "application/json, text/plain, */*",
             "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
             "Origin": "https://zvuk.com",
-            "Referer": "https://zvuk.com/",
         }
+        if referer is not None:
+            headers["Referer"] = referer
         if include_token:
             headers["X-Auth-Token"] = self._require_token()
         return headers
@@ -408,6 +397,7 @@ class ZvukAPI:
 
     async def fetch_cover(self, url: str) -> bytes | None:
         await self._wait_for_cooldown()
+        # Covers reject the root Referer with 403; omit it (or use request URL).
         headers = self._media_headers(include_token=True)
         http = await self._get_http()
         try:
@@ -426,7 +416,7 @@ class ZvukAPI:
 
     async def open_stream(self, url: str, *, content_type: str) -> StreamHandle:
         await self._wait_for_cooldown()
-        headers = self._media_headers(include_token=False)
+        headers = self._media_headers(include_token=False, referer="https://zvuk.com/")
         http = await self._get_http()
         request = http.build_request("GET", url, headers=headers)
         try:
