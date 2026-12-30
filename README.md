@@ -25,7 +25,7 @@ Declared in `ZvukProvider.capabilities`:
 | `stream` | Open a quality-aware audio stream for a track (direct CDN URL with browser headers). |
 | `cover_art` | Fetch cover art bytes for `zvuk:cover:<src>` ids (and expanded cover URLs). |
 | `lyrics` | Get track lyrics: synced LRC lines with start offsets, or plain text fallback. |
-| `playlists` | List user playlists and fetch a single playlist with paged tracks (read-only). |
+| `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks (read-only). |
 
 Playlist writes (`create_playlist`, `update_playlist`, `delete_playlist`, etc.)
 are not declared: this MVP is read/stream focused, and mutating a real Zvuk
@@ -47,11 +47,15 @@ account is deferred to a separately verified change.
 - **HTTP headers**: API calls and media fetches send a browser User-Agent,
   Accept, Accept-Language and Origin to avoid anti-bot challenges. Stream
   fetches also send Referer (`https://zvuk.com/`) and no token; cover fetches
-  send the token and omit Referer (the root Referer gets HTTP 403 on covers).
+  send neither a token nor Referer (both get HTTP 403 on covers, and a cover
+  fetch works without a configured token).
 - **Covers**: cover references are `zvuk:cover:<src>`; relative paths are
   resolved against `https://zvuk.com` and only `zvuk.com` and `*.zvuk.com`
-  hosts are accepted. A `size=1000x1000` query parameter is set. HTTP 400/404
+  hosts are accepted. A `size=1000x1000` query parameter is set. HTTP 400/403/404
   cover responses return `None`.
+- **Playlists**: `get_playlists` combines user playlists and editorial
+  playlists (user ids first, then editorial, deduped). A missing source does
+  not fail the other one.
 - **Errors**: HTTP 429 (`RateLimitError`) applies a cooldown parsed from
   `Retry-After` (fallback 60 s, capped at 300 s); subsequent calls wait for the
   cooldown. HTTP 418 (`BotDetectedError` / anti-bot challenge) maps to
