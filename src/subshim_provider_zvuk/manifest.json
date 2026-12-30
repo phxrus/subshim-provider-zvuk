@@ -1,7 +1,7 @@
 {
   "id": "zvuk",
   "name": "Zvuk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "requirements": [
     "zvuk-music[async]==0.6.6",
     "subshim>=1.3.0",

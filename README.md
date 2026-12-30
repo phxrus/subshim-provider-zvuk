@@ -231,7 +231,7 @@ venv, and runs the read-only smoke (no write flag is passed).
 - Search offsets past the first 100 results depend on Zvuk's cursor paging,
   which can reorder or drop results between pages; the provider dedupes rows
   and may return fewer items than requested at deep offsets.
-- 0.2.0 is released; PR CI runs mocked unit/conformance tests only. Live Zvuk
+- 0.3.0 is released; PR CI runs mocked unit/conformance tests only. Live Zvuk
   API verification is available through `scripts/live_smoke.py` and the
   dispatch/nightly `live-smoke.yml` workflow, and never runs on every PR.
 - Zvuk access relies on a manually obtained token and browser-like headers;
