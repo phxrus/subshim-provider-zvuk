@@ -267,6 +267,8 @@ class ZvukAPI:
         except (SubscriptionRequiredError, QualityNotAvailableError) as exc:
             raise ZvukUnavailableError("Zvuk stream is not available") from exc
         except GraphQLError as exc:
+            if "playlist not found" in str(exc).lower():
+                raise ZvukNotFoundError("Zvuk playlist not found") from exc
             raise ZvukAPIError("Zvuk API returned an error") from exc
         except ZvukMusicError as exc:
             raise ZvukAPIError("Zvuk API request failed") from exc
@@ -443,6 +445,24 @@ class ZvukAPI:
         return await self._guarded(
             client.get_playlist_tracks(raw_id, limit=limit, offset=offset)
         )
+
+    async def create_playlist(self, name: str, track_ids: list[str]) -> Any:
+        client = await self._get_client()
+        return await self._guarded(client.create_playlist(name, track_ids=track_ids))
+
+    async def update_playlist(
+        self,
+        raw_id: str,
+        track_ids: list[str],
+        *,
+        name: str | None = None,
+    ) -> Any:
+        client = await self._get_client()
+        return await self._guarded(client.update_playlist(raw_id, track_ids, name=name))
+
+    async def delete_playlist(self, raw_id: str) -> Any:
+        client = await self._get_client()
+        return await self._guarded(client.delete_playlist(raw_id))
 
     # --- media requests --------------------------------------------------
 

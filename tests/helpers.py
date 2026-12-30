@@ -30,9 +30,9 @@ class FakeZvukClient:
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self._request = FakeZvukRequest(self)
 
-    async def _record(self, name: str, *args: Any, **kwargs: Any) -> Any:
-        self.calls.append((name, args, kwargs))
-        response = self.responses.get(name)
+    async def _record(self, call_name: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((call_name, args, kwargs))
+        response = self.responses.get(call_name)
         if isinstance(response, BaseException):
             raise response
         if callable(response):
@@ -136,6 +136,24 @@ class FakeZvukClient:
             limit=limit,
             offset=offset,
         )
+
+    async def create_playlist(self, name: Any, track_ids: Any = None) -> Any:
+        return await self._record("create_playlist", name, track_ids=track_ids)
+
+    async def update_playlist(
+        self,
+        playlist_id: Any,
+        track_ids: Any,
+        name: Any = None,
+        is_public: Any = None,
+    ) -> Any:
+        kwargs: dict[str, Any] = {"name": name}
+        if is_public is not None:
+            kwargs["is_public"] = is_public
+        return await self._record("update_playlist", playlist_id, track_ids, **kwargs)
+
+    async def delete_playlist(self, playlist_id: Any) -> Any:
+        return await self._record("delete_playlist", playlist_id)
 
 
 def make_image(src: str = "/static/cover.jpg") -> Any:

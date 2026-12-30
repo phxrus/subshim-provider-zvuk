@@ -712,3 +712,41 @@ async def test_starred_api_wrappers_translate_errors() -> None:
         await api.like_track("100")
     with pytest.raises(ZvukNotFoundError):
         await api.unlike_track("100")
+
+
+async def test_playlist_mutation_api_wrappers_forward_arguments() -> None:
+    fake = FakeZvukClient(
+        init=None,
+        create_playlist="77",
+        update_playlist=True,
+        delete_playlist=True,
+    )
+    api = ZvukAPI("tok", client=fake)
+
+    assert await api.create_playlist("Mix", ["1", "2"]) == "77"
+    assert await api.update_playlist("30", ["1"], name="Renamed") is True
+    assert await api.delete_playlist("30") is True
+
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("create_playlist", ("Mix",), {"track_ids": ["1", "2"]}),
+        ("update_playlist", ("30", ["1"]), {"name": "Renamed"}),
+        ("delete_playlist", ("30",), {}),
+    ]
+
+
+async def test_playlist_mutation_graphql_not_found_maps_to_not_found() -> None:
+    fake = FakeZvukClient(
+        init=None,
+        create_playlist=GraphQLError("Some other failure"),
+        update_playlist=GraphQLError("Playlist not found"),
+        delete_playlist=GraphQLError("GraphQL error: Playlist not found"),
+    )
+    api = ZvukAPI("tok", client=fake)
+
+    with pytest.raises(ZvukNotFoundError) as update_exc:
+        await api.update_playlist("404", [], name=None)
+    assert isinstance(update_exc.value.__cause__, GraphQLError)
+    with pytest.raises(ZvukNotFoundError):
+        await api.delete_playlist("404")
+    with pytest.raises(ZvukAPIError):
+        await api.create_playlist("X", [])
