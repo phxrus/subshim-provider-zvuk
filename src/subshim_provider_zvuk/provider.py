@@ -52,9 +52,18 @@ _EDITORIAL_ALBUM_LIMIT = 120
 _EDITORIAL_PLAYLIST_TRACK_LIMIT = 50
 _EDITORIAL_RELEASE_BATCH = 50
 _EDITORIAL_ALBUM_MEMO_KEY = "editorial:albums"
+_SIMILAR_ARTIST_SEARCH_LIMIT = 10
+_SIMILAR_SYNTHESIS_TRACK_LIMIT = 50
 
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+)(.*)$")
+
+
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    """Read a field from either a model object or a plain dict payload."""
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
 
 
 class ZvukProvider(MusicProvider):
@@ -75,6 +84,7 @@ class ZvukProvider(MusicProvider):
             ProviderFeature.PLAYLISTS,
             ProviderFeature.LIBRARY_TRACKS,
             ProviderFeature.STARRED,
+            ProviderFeature.SIMILAR_SONGS,
         }
     )
 
@@ -125,10 +135,10 @@ class ZvukProvider(MusicProvider):
     def _image_src(raw: Any) -> str | None:
         if raw is None:
             return None
-        image = getattr(raw, "image", None)
+        image = _field(raw, "image")
         if image is None:
             return None
-        src = getattr(image, "src", None)
+        src = _field(image, "src")
         if isinstance(src, str) and src.strip():
             return src
         return None
@@ -142,7 +152,7 @@ class ZvukProvider(MusicProvider):
         names: list[str] = []
         if isinstance(raw_artists, (list, tuple)):
             for item in raw_artists:
-                title = getattr(item, "title", None)
+                title = _field(item, "title")
                 if isinstance(title, str) and title:
                     names.append(title)
         if not names and isinstance(fallback, (list, tuple)):
@@ -151,7 +161,7 @@ class ZvukProvider(MusicProvider):
 
     def _first_artist_id(self, raw_artists: Any) -> str | None:
         if isinstance(raw_artists, (list, tuple)) and raw_artists:
-            first = getattr(raw_artists[0], "id", None)
+            first = _field(raw_artists[0], "id")
             if first is not None and str(first):
                 return f"{self.id}:{first}"
         return None
@@ -160,12 +170,12 @@ class ZvukProvider(MusicProvider):
     def _year(raw: Any) -> int | None:
         if raw is None:
             return None
-        get_year = getattr(raw, "get_year", None)
+        get_year = _field(raw, "get_year")
         if callable(get_year):
             year = get_year()
             if isinstance(year, int) and not isinstance(year, bool):
                 return year
-        date = getattr(raw, "date", None)
+        date = _field(raw, "date")
         if isinstance(date, str) and len(date) >= 4 and date[:4].isdigit():
             return int(date[:4])
         return None
@@ -174,10 +184,10 @@ class ZvukProvider(MusicProvider):
     def _first_genre(raw: Any) -> str | None:
         if raw is None:
             return None
-        genres = getattr(raw, "genres", None)
+        genres = _field(raw, "genres")
         if isinstance(genres, (list, tuple)):
             for genre in genres:
-                name = getattr(genre, "name", None)
+                name = _field(genre, "name")
                 if isinstance(name, str) and name:
                     return name
         return None
@@ -195,39 +205,38 @@ class ZvukProvider(MusicProvider):
         release: Any | None = None,
         track_number: int | None = None,
     ) -> Track:
-        raw_release = release if release is not None else getattr(raw, "release", None)
-        raw_artists = getattr(raw, "artists", None)
-        artist = self._artists_str(raw_artists, getattr(raw, "artist_names", None))
+        raw_release = release if release is not None else _field(raw, "release")
+        raw_artists = _field(raw, "artists")
+        artist = self._artists_str(raw_artists, _field(raw, "artist_names"))
+        if not artist and raw_release is not None:
+            artist = self._artists_str(_field(raw_release, "artists"))
         if not artist:
             artist = "Unknown Artist"
         album_title = (
-            self._text(getattr(raw_release, "title", None))
-            if raw_release is not None
-            else ""
+            self._text(_field(raw_release, "title")) if raw_release is not None else ""
         )
-        release_id = (
-            getattr(raw_release, "id", None) if raw_release is not None else None
-        )
+        release_id = _field(raw_release, "id") if raw_release is not None else None
         cover_src = self._image_src(raw_release) or self._image_src(raw)
-        explicit_raw = getattr(raw, "explicit", None)
+        explicit_raw = _field(raw, "explicit")
         explicit = explicit_raw if isinstance(explicit_raw, bool) else None
-        position = (
-            track_number if track_number is not None else getattr(raw, "position", None)
+        position = track_number if track_number is not None else _field(raw, "position")
+        artist_id = self._first_artist_id(raw_artists) or self._first_artist_id(
+            _field(raw_release, "artists")
         )
         return Track(
-            id=f"{self.id}:{raw.id}",
+            id=f"{self.id}:{_field(raw, 'id')}",
             provider=self.id,
-            title=self._text(getattr(raw, "title", None)),
+            title=self._text(_field(raw, "title")),
             artist=artist,
             album=album_title or None,
             album_artist=artist or None,
-            duration_seconds=self._int_or_none(getattr(raw, "duration", None)),
+            duration_seconds=self._int_or_none(_field(raw, "duration")),
             track_number=self._int_or_none(position),
             year=self._year(raw_release),
             genre=self._first_genre(raw) or self._first_genre(raw_release),
             explicit=explicit,
             cover_url=self._cover_ref(cover_src),
-            artist_id=self._first_artist_id(raw_artists),
+            artist_id=artist_id,
             album_id=(
                 f"{self.id}:{release_id}"
                 if release_id is not None and str(release_id)
@@ -417,7 +426,7 @@ class ZvukProvider(MusicProvider):
 
     @staticmethod
     def _items(block: Any) -> list[Any]:
-        items = getattr(block, "items", None)
+        items = _field(block, "items")
         if not isinstance(items, (list, tuple)):
             return []
         return [item for item in items if item is not None]
@@ -718,6 +727,236 @@ class ZvukProvider(MusicProvider):
         safe_offset = max(offset, 0)
         safe_size = max(size, 0)
         return ordered[safe_offset : safe_offset + safe_size]
+
+    # --- similar songs ---------------------------------------------------
+
+    async def get_similar_songs(self, item_id: str, *, count: int = 50) -> list[Track]:
+        """Return radio tracks for an ``artist:``/``album:``/``track:`` id."""
+        if count <= 0:
+            return []
+        raw = self._strip_id(item_id)
+        kind, sep, raw_id = raw.partition(":")
+        raw_id = raw_id.strip()
+        if not sep or not raw_id:
+            return []
+        if kind == "artist":
+            return await self._similar_for_artist(raw_id, count=count)
+        if kind == "album":
+            return await self._similar_for_album(raw_id, count=count)
+        if kind in {"track", "song"}:
+            return await self._similar_for_track(raw_id, count=count)
+        return []
+
+    async def _similar_for_artist(
+        self,
+        artist_id: str,
+        *,
+        count: int,
+        exclude_raw: str | None = None,
+    ) -> list[Track]:
+        first = self._normalize_id(artist_id)
+        if first is None:
+            return []
+        second = await self._second_artist_id(first)
+        if second is None:
+            return []
+        tracks = await self._synthesis_tracks(
+            first, second, limit=min(_SIMILAR_SYNTHESIS_TRACK_LIMIT, count)
+        )
+        return self._merge_tracks([], tracks, exclude_raw=exclude_raw, cap=count)
+
+    async def _similar_for_album(
+        self,
+        album_id: str,
+        *,
+        count: int,
+        exclude_raw: str | None = None,
+    ) -> list[Track]:
+        try:
+            album = await self.get_album(album_id)
+        except ZvukAPIError:
+            album = None
+        own_tracks = list(album.tracks) if album is not None else []
+        merged = self._merge_tracks(own_tracks, [], exclude_raw=exclude_raw, cap=count)
+        if album is None or len(merged) >= count:
+            return merged
+        artist_raw = self._strip_id(album.artist_id) if album.artist_id else ""
+        first = self._normalize_id(artist_raw)
+        if first is None:
+            return merged
+        second = await self._second_artist_id(first)
+        if second is None:
+            return merged
+        synthesis = await self._synthesis_tracks(
+            first, second, limit=min(_SIMILAR_SYNTHESIS_TRACK_LIMIT, count)
+        )
+        return self._merge_tracks(merged, synthesis, exclude_raw=exclude_raw, cap=count)
+
+    async def _similar_for_track(self, track_id: str, *, count: int) -> list[Track]:
+        seed = self._normalize_id(track_id)
+        if seed is None:
+            return []
+        try:
+            track = await self.get_track(seed)
+        except ZvukAPIError:
+            track = None
+        if track is None:
+            return []
+        album_raw = self._strip_id(track.album_id) if track.album_id else ""
+        artist_raw = self._strip_id(track.artist_id) if track.artist_id else ""
+        if album_raw:
+            result = await self._similar_for_album(
+                album_raw, count=count, exclude_raw=seed
+            )
+            if result:
+                return result
+        if artist_raw:
+            return await self._similar_for_artist(
+                artist_raw, count=count, exclude_raw=seed
+            )
+        return []
+
+    async def _second_artist_id(self, first_artist_id: str) -> str | None:
+        first = self._normalize_id(first_artist_id)
+        if first is None:
+            return None
+        key = f"similar-artist:{first}"
+        cached = self._memo_get(key)
+        if isinstance(cached, str):
+            return cached or None
+        lookup_failed = False
+        related: Any = None
+        name = ""
+        try:
+            raw_artists = await self._api.get_artists(
+                [first],
+                with_releases=True,
+                with_related_artists=True,
+            )
+        except ZvukAPIError:
+            raw_artists = []
+            lookup_failed = True
+        for raw_artist in self._raw_list(raw_artists):
+            if self._normalize_id(_field(raw_artist, "id", raw_artist)) == first:
+                related = _field(raw_artist, "related_artists")
+                name = self._text(_field(raw_artist, "title"))
+                break
+        for entry in self._raw_list(related):
+            candidate = self._normalize_id(_field(entry, "id", entry))
+            if candidate is not None and candidate != first:
+                self._memo_set(key, candidate)
+                return candidate
+        if name:
+            try:
+                result = await self._search_block(
+                    name,
+                    limit=_SIMILAR_ARTIST_SEARCH_LIMIT,
+                    tracks=False,
+                    artists=True,
+                    releases=False,
+                )
+            except ZvukAPIError:
+                result = None
+                lookup_failed = True
+            block = _field(result, "artists") if result is not None else None
+            for raw_artist in self._items(block):
+                candidate = self._normalize_id(_field(raw_artist, "id", raw_artist))
+                if candidate is not None and candidate != first:
+                    self._memo_set(key, candidate)
+                    return candidate
+        if not lookup_failed:
+            self._memo_set(key, "")
+        return None
+
+    async def _synthesis_tracks(
+        self,
+        first_artist_id: str,
+        second_artist_id: str,
+        *,
+        limit: int,
+    ) -> list[Track]:
+        limit = max(1, min(limit, _SIMILAR_SYNTHESIS_TRACK_LIMIT))
+        key = f"synthesis:{first_artist_id}:{second_artist_id}"
+        cached = self._memo_get(key)
+        if isinstance(cached, tuple) and len(cached) == 2:
+            cached_limit, cached_tracks = cached
+            if (
+                isinstance(cached_limit, int)
+                and isinstance(cached_tracks, list)
+                and cached_limit >= limit
+            ):
+                return cached_tracks
+        try:
+            playlist = await self._api.synthesis_playlist_build(
+                first_artist_id, second_artist_id
+            )
+        except ZvukAPIError:
+            return []
+        playlist_id = self._normalize_id(_field(playlist, "id", playlist))
+        if playlist_id is None:
+            return []
+        fetch_failed = False
+        try:
+            raw_tracks = await self._api.get_playlist_tracks(
+                playlist_id, limit=limit, offset=0
+            )
+        except ZvukAPIError:
+            fetch_failed = True
+            raw_tracks = _field(playlist, "tracks")
+        tracks = self._playlist_tracks_to_tracks(raw_tracks)
+        if not fetch_failed or tracks:
+            self._memo_set(key, (limit, tracks))
+        return tracks
+
+    def _playlist_tracks_to_tracks(self, raw_tracks: Any) -> list[Track]:
+        tracks: list[Track] = []
+        for raw in self._raw_list(raw_tracks):
+            raw_id = self._normalize_id(_field(raw, "id", raw))
+            if raw_id is None:
+                continue
+            title = self._text(_field(raw, "title"))
+            if not title.strip():
+                continue
+            track = self._to_track(raw)
+            if self._is_playable_track(track):
+                tracks.append(track)
+        return tracks
+
+    def _is_playable_track(self, track: Track) -> bool:
+        prefix = f"{self.id}:"
+        if not isinstance(track.id, str) or not track.id.startswith(prefix):
+            return False
+        if not track.id[len(prefix) :].strip():
+            return False
+        if not track.title.strip() or not track.artist.strip():
+            return False
+        return True
+
+    def _merge_tracks(
+        self,
+        primary: list[Track],
+        secondary: list[Track],
+        *,
+        exclude_raw: str | None = None,
+        cap: int,
+    ) -> list[Track]:
+        if cap <= 0:
+            return []
+        exclude_id = f"{self.id}:{exclude_raw}" if exclude_raw else None
+        merged: list[Track] = []
+        seen: set[str] = set()
+        for track in (*primary, *secondary):
+            if not self._is_playable_track(track):
+                continue
+            if track.id in seen:
+                continue
+            if exclude_id is not None and track.id == exclude_id:
+                continue
+            seen.add(track.id)
+            merged.append(track)
+            if len(merged) >= cap:
+                break
+        return merged
 
     @staticmethod
     def _raw_list(value: Any) -> list[Any]:

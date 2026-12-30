@@ -49,6 +49,7 @@ _EXPECTED_CAPABILITIES = frozenset(
         ProviderFeature.PLAYLISTS,
         ProviderFeature.LIBRARY_TRACKS,
         ProviderFeature.STARRED,
+        ProviderFeature.SIMILAR_SONGS,
     }
 )
 

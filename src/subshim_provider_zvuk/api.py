@@ -410,6 +410,7 @@ class ZvukAPI:
         with_releases: bool = True,
         releases_limit: int | None = None,
         releases_offset: int | None = None,
+        with_related_artists: bool = False,
     ) -> Any:
         client = await self._get_client()
         options: dict[str, Any] = {"with_releases": with_releases}
@@ -417,6 +418,8 @@ class ZvukAPI:
             options["releases_limit"] = releases_limit
         if releases_offset is not None:
             options["releases_offset"] = releases_offset
+        if with_related_artists:
+            options["with_related_artists"] = True
         return await self._guarded(client.get_artists(raw_ids, **options))
 
     async def get_stream_urls(self, raw_id: str) -> Any:
@@ -447,6 +450,19 @@ class ZvukAPI:
         client = await self._get_client()
         return await self._guarded(
             client.get_playlist_tracks(raw_id, limit=limit, offset=offset)
+        )
+
+    async def synthesis_playlist_build(
+        self, first_author_id: str, second_author_id: str
+    ) -> Any:
+        """Build an ephemeral synthesis playlist for two artists.
+
+        The underlying GraphQL operation is a read-only ``query``; it does not
+        create a persisted user playlist.
+        """
+        client = await self._get_client()
+        return await self._guarded(
+            client.synthesis_playlist_build(first_author_id, second_author_id)
         )
 
     async def create_playlist(self, name: str, track_ids: list[str]) -> Any:

@@ -137,6 +137,15 @@ class FakeZvukClient:
             offset=offset,
         )
 
+    async def synthesis_playlist_build(
+        self, first_author_id: Any, second_author_id: Any
+    ) -> Any:
+        return await self._record(
+            "synthesis_playlist_build",
+            first_author_id,
+            second_author_id,
+        )
+
     async def create_playlist(self, name: Any, track_ids: Any = None) -> Any:
         return await self._record("create_playlist", name, track_ids=track_ids)
 
@@ -167,6 +176,7 @@ def make_artist_raw(
     image_src: str | None = "/static/artist.jpg",
     releases: list[Any] | None = None,
     popular_tracks: list[Any] | None = None,
+    related_artists: list[Any] | None = None,
 ) -> Any:
     return SimpleNamespace(
         id=artist_id,
@@ -174,6 +184,7 @@ def make_artist_raw(
         image=make_image(image_src) if image_src else None,
         releases=releases or [],
         popular_tracks=popular_tracks,
+        related_artists=related_artists or [],
         description=None,
     )
 
