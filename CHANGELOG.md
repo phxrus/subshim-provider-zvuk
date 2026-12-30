@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 - `STARRED` capability with `get_starred`, `star` and `unstar`: `get_starred` returns the complete liked-track list as full `Track` objects with stable `zvuk:<id>` ids, resolving the id-only `get_liked_tracks` response through batched `get_tracks` calls (50 per batch, missing/unavailable tracks skipped, duplicates removed). `star`/`unstar` call `like_track`/`unlike_track` with raw track ids and are idempotent (liking an already-liked or unliking a not-liked track does not raise; API errors propagate). Liked artists stay readable through the collection; writes were verified on a dedicated test account with state restored.
 - `SEARCH_OFFSETS` capability with `search_page`: honors track, artist and album counts and offsets, requests the server maximum `limit=100` and slices the first deterministic window locally; deeper offsets follow per-kind cursors with id deduplication and ignore Zvuk's inconsistent `page.total`. Adds `ZvukAPI.search_block`, which works around zvuk-music 0.6.6 sending wrong search variables/cursor names by calling the bundled `search.graphql` through the client's GraphQL transport with the declared variable names (`tracks`/`artists`/`releases`/`playlists` and `trackCursor`/`artistsCursor`/`releasesCursor`/`playlistsCursor`). Raw playlist search paging is supported through `search_block`; core `SearchResult` has no playlist section.

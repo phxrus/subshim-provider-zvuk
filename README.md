@@ -21,7 +21,7 @@ Declared in `ZvukProvider.capabilities`:
 | Capability | What it does |
 |---|---|
 | `search` | Search Zvuk tracks by query (`search`), plus combined tracks/artists/albums (`search_all`). |
-| `search_offsets` | Page-aware combined search via `search_page` with separate track, artist and album counts and offsets (0.2.0 planned). |
+| `search_offsets` | Page-aware combined search via `search_page` with separate track, artist and album counts and offsets. |
 | `get_track` | Get a single track by Zvuk ID, including artists, release, duration, explicit flag and artwork. |
 | `get_album` | Get an album (release) with its tracks by Zvuk ID. |
 | `get_artist` | Get an artist with releases, album counts and track counts by Zvuk ID. |
@@ -29,8 +29,8 @@ Declared in `ZvukProvider.capabilities`:
 | `cover_art` | Fetch cover art bytes for `zvuk:cover:<src>` ids (and expanded cover URLs). |
 | `lyrics` | Get track lyrics: synced LRC lines with start offsets, or plain text fallback. |
 | `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks (read-only). |
-| `library_tracks` | Build the artist → albums → tracks hierarchy from the user's Zvuk collection via `get_all_artists` (0.2.0 planned). |
-| `starred` | List liked tracks (`get_starred`) and add/remove likes (`star`/`unstar`) on tracks (0.2.0 planned). |
+| `library_tracks` | Build the artist → albums → tracks hierarchy from the user's Zvuk collection via `get_all_artists`. |
+| `starred` | List liked tracks (`get_starred`) and add/remove likes (`star`/`unstar`) on tracks. |
 
 Playlist writes (`create_playlist`, `update_playlist`, `delete_playlist`, etc.)
 are not declared: this MVP is read/stream focused, and mutating a real Zvuk
@@ -172,8 +172,9 @@ the Zvuk provider as loaded, and runs the same checks on Windows.
 - Search offsets past the first 100 results depend on Zvuk's cursor paging,
   which can reorder or drop results between pages; the provider dedupes rows
   and may return fewer items than requested at deep offsets.
-- The first 0.2.0 PyPI release is a separate follow-up step; this repository
-  ships mocked unit/conformance tests and CI checks only.
+- 0.2.0 is released; this repository ships mocked unit/conformance tests and
+  CI checks only. Live Zvuk API verification was performed manually with a
+  token and is not run on every PR.
 - Zvuk access relies on a manually obtained token and browser-like headers;
   account-wide restrictions (subscription, unavailable tracks) surface as
   provider errors/`None` rather than being worked around.
