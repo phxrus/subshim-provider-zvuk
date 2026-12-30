@@ -81,6 +81,15 @@ class FakeZvukClient:
     async def get_collection(self) -> Any:
         return await self._record("get_collection")
 
+    async def get_liked_tracks(self) -> Any:
+        return await self._record("get_liked_tracks")
+
+    async def like_track(self, track_id: Any) -> Any:
+        return await self._record("like_track", track_id)
+
+    async def unlike_track(self, track_id: Any) -> Any:
+        return await self._record("unlike_track", track_id)
+
     async def get_tracks(self, track_ids: Any) -> Any:
         return await self._record("get_tracks", track_ids)
 

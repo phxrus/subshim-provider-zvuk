@@ -368,6 +368,20 @@ class ZvukAPI:
         client = await self._get_client()
         return await self._guarded(client.get_collection())
 
+    async def get_liked_tracks(self) -> Any:
+        client = await self._get_client()
+        return await self._guarded(client.get_liked_tracks())
+
+    async def like_track(self, raw_id: str) -> bool:
+        client = await self._get_client()
+        result = await self._guarded(client.like_track(raw_id))
+        return bool(result)
+
+    async def unlike_track(self, raw_id: str) -> bool:
+        client = await self._get_client()
+        result = await self._guarded(client.unlike_track(raw_id))
+        return bool(result)
+
     async def get_tracks(self, raw_ids: list[str]) -> Any:
         client = await self._get_client()
         return await self._guarded(client.get_tracks(raw_ids))

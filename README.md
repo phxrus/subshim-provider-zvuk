@@ -10,8 +10,9 @@ installable distribution that registers a `MusicProvider` subclass in the
 The Zvuk implementation searches and resolves tracks, albums and artists,
 supports page-aware search offsets, builds an artist/album/track library
 hierarchy from the user's collection, streams audio, serves cover art, returns
-lyrics and reads playlists using `zvuk-music[async]==0.6.6`. The package is
-**not** a scaffold and does not raise `NotImplementedError`.
+lyrics, reads playlists and lists/likes favourite tracks using
+`zvuk-music[async]==0.6.6`. The package is **not** a scaffold and does not
+raise `NotImplementedError`.
 
 ## Implemented features
 
@@ -29,6 +30,7 @@ Declared in `ZvukProvider.capabilities`:
 | `lyrics` | Get track lyrics: synced LRC lines with start offsets, or plain text fallback. |
 | `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks (read-only). |
 | `library_tracks` | Build the artist → albums → tracks hierarchy from the user's Zvuk collection via `get_all_artists` (0.2.0 planned). |
+| `starred` | List liked tracks (`get_starred`) and add/remove likes (`star`/`unstar`) on tracks (0.2.0 planned). |
 
 Playlist writes (`create_playlist`, `update_playlist`, `delete_playlist`, etc.)
 are not declared: this MVP is read/stream focused, and mutating a real Zvuk
@@ -65,6 +67,16 @@ account is deferred to a separately verified change.
   release albums. Artists discovered through liked releases or tracks are added
   to the hierarchy as well. This is the user's collection, not the Zvuk
   catalog.
+- **Starred**: `get_starred` returns the complete liked-track list from the
+  user's collection as full `Track` objects with stable `zvuk:<id>` ids.
+  Zvuk's `get_liked_tracks` returns ids only, so the provider resolves them
+  via `get_tracks` in batches of 50 and skips missing/unavailable tracks.
+  `star` and `unstar` call `like_track`/`unlike_track` with the raw track id
+  and are idempotent: liking an already-liked track (or unliking a
+  not-liked one) is a no-op and does not raise. Liked artists remain readable
+  through the collection. Writes were verified against a dedicated test
+  account by liking an unliked track, reading it back and restoring the
+  original liked id set.
 - **Streams**: `open_stream` gets direct stream URLs from `get_stream_urls`.
   Default quality is `high` (MP3 fallback to `mid`); `mid`/`low` select the
   `mid` stream; `lossless`/`flac` first select `flac` and fall back to `high`
@@ -153,7 +165,6 @@ the Zvuk provider as loaded, and runs the same checks on Windows.
 ## Limitations
 
 - Playlist mutations are not implemented (see above).
-- Starred/unstar is not implemented.
 - The library is the user's collection and likes, not the Zvuk catalog:
   `get_all_artists` only lists liked artists (plus artists found through liked
   releases and tracks) and their releases, not every artist available in the
