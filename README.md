@@ -110,6 +110,17 @@ account is deferred to a separately verified change.
   URLs. Note that `httpx`'s own INFO logging can include request URLs when the
   root logger is set to DEBUG; keep application logging at WARNING in
   production.
+- **Live smoke**: `scripts/live_smoke.py` is a standalone, token-gated live
+  check that runs in a plain venv with the package installed. It reads the
+  token from `SUBSHIM_ZVUK_TOKEN` and exercises plugin load/capabilities,
+  search and `search_page` windows, track/album/artist lookups, stream opening
+  (first chunk only), cover fetching without a token header, lyrics, playlist
+  list/read, `get_all_artists`, and `get_starred` (count only). It prints
+  `PASS`/`FAIL` lines, exits nonzero on failure, redacts the token and signed
+  URLs, paces requests, and aborts on 429/418 instead of retrying in a loop.
+  The default run is read-only; the write check (star, read-back, unstar on an
+  unliked track, restoring the original liked set) only runs with `--writes`
+  or `SUBSHIM_ZVUK_LIVE_WRITES=1`.
 
 ## Configuration
 
@@ -162,6 +173,32 @@ CI also builds the sdist/wheel, runs `twine check`, installs the wheel into a
 clean venv with subshim from PyPI and asserts `subshim plugins list` reports
 the Zvuk provider as loaded, and runs the same checks on Windows.
 
+### Live smoke
+
+Live checks require a Zvuk token and are never part of pytest or PR CI:
+
+```bash
+export SUBSHIM_ZVUK_TOKEN=your-zvuk-token
+uv run python scripts/live_smoke.py
+# Optional write check (mutates likes, then restores the baseline):
+uv run python scripts/live_smoke.py --writes
+# or: SUBSHIM_ZVUK_LIVE_WRITES=1 uv run python scripts/live_smoke.py
+# Optional search query override:
+uv run python scripts/live_smoke.py --query "Queen"
+```
+
+`scripts/live_smoke.py` also works in a clean venv where the built wheel is
+installed. It prints one `PASS`/`FAIL`/`SKIP` line per check plus a `SUMMARY`
+line and never prints the token or stream URLs.
+
+`.github/workflows/live-smoke.yml` runs the smoke test only on
+`workflow_dispatch` and a nightly `schedule`; it never runs on `pull_request`
+or `push`. It needs the repository secret `SUBSHIM_ZVUK_TOKEN`. If the secret
+is absent, the token step logs a clear skip message and the workflow succeeds
+(exit 0), so forks and nightly runs without a secret stay green. When the
+secret is present, the workflow builds the wheel, installs it into a clean
+venv, and runs the read-only smoke (no write flag is passed).
+
 ## Limitations
 
 - Playlist mutations are not implemented (see above).
@@ -172,9 +209,9 @@ the Zvuk provider as loaded, and runs the same checks on Windows.
 - Search offsets past the first 100 results depend on Zvuk's cursor paging,
   which can reorder or drop results between pages; the provider dedupes rows
   and may return fewer items than requested at deep offsets.
-- 0.2.0 is released; this repository ships mocked unit/conformance tests and
-  CI checks only. Live Zvuk API verification was performed manually with a
-  token and is not run on every PR.
+- 0.2.0 is released; PR CI runs mocked unit/conformance tests only. Live Zvuk
+  API verification is available through `scripts/live_smoke.py` and the
+  dispatch/nightly `live-smoke.yml` workflow, and never runs on every PR.
 - Zvuk access relies on a manually obtained token and browser-like headers;
   account-wide restrictions (subscription, unavailable tracks) surface as
   provider errors/`None` rather than being worked around.
