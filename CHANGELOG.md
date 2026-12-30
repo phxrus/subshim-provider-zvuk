@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added `SUBSHIM_ZVUK_QUALITY` environment fallback for the default stream quality.
 - Added strict mypy configuration.
 
+### Fixed
+- `get_playlists` now accepts integer ids (including editorial ids returned as ints by `zvuk-music`) and object `.id` values, normalizing them to strings while deduping; malformed ids are skipped without crashing.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

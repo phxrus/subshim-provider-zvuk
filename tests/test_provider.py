@@ -445,6 +445,104 @@ async def test_get_playlists_tolerates_editorial_source_failure() -> None:
     assert [item.id for item in playlists] == ["zvuk:40"]
 
 
+async def test_get_playlists_surfaces_int_editorial_ids() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[],
+        get_editorial_playlist_ids=[6203698, 6203699],
+        get_playlists=[
+            make_playlist_raw("6203698", "Рок-хиты: 1994"),
+            make_playlist_raw("6203699", "Second"),
+        ],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:6203698", "zvuk:6203699"]
+    assert playlists[0].name == "Рок-хиты: 1994"
+    assert fake.calls[3] == ("get_playlists", (["6203698", "6203699"],), {})
+
+
+async def test_get_playlists_mixes_int_and_str_editorial_ids() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[],
+        get_editorial_playlist_ids=[6203698, "6203699", 6203700],
+        get_playlists=[
+            make_playlist_raw("6203698", "One"),
+            make_playlist_raw("6203699", "Two"),
+            make_playlist_raw("6203700", "Three"),
+        ],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == [
+        "zvuk:6203698",
+        "zvuk:6203699",
+        "zvuk:6203700",
+    ]
+    assert fake.calls[3] == (
+        "get_playlists",
+        (["6203698", "6203699", "6203700"],),
+        {},
+    )
+
+
+async def test_get_playlists_user_items_with_int_ids() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[SimpleNamespace(id=30), SimpleNamespace(id=31)],
+        get_editorial_playlist_ids=[],
+        get_playlists=[
+            make_playlist_raw("30", "User One"),
+            make_playlist_raw("31", "User Two"),
+        ],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:30", "zvuk:31"]
+    assert fake.calls[3] == ("get_playlists", (["30", "31"],), {})
+
+
+async def test_get_playlists_dedupes_int_and_str_duplicates() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[SimpleNamespace(id=30), "30", SimpleNamespace(id="30")],
+        get_editorial_playlist_ids=[30, "30", "40"],
+        get_playlists=[
+            make_playlist_raw("30", "User"),
+            make_playlist_raw("40", "Editorial"),
+        ],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:30", "zvuk:40"]
+    assert fake.calls[3] == ("get_playlists", (["30", "40"],), {})
+
+
+async def test_get_playlists_ignores_invalid_ids() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[
+            None,
+            "",
+            "   ",
+            True,
+            [],
+            {"id": "77"},
+            SimpleNamespace(id=None),
+            SimpleNamespace(id=[1]),
+            SimpleNamespace(id=True),
+            SimpleNamespace(id="30"),
+        ],
+        get_editorial_playlist_ids=[
+            None,
+            "",
+            True,
+            {"id": "88"},
+            SimpleNamespace(id=[]),
+            SimpleNamespace(id=40),
+        ],
+        get_playlists=[
+            make_playlist_raw("30", "User"),
+            make_playlist_raw("40", "Editorial"),
+        ],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:30", "zvuk:40"]
+    assert fake.calls[3] == ("get_playlists", (["30", "40"],), {})
+
+
 async def test_get_playlist_hydrates_tracks_with_paging() -> None:
     all_tracks = [make_track_raw(str(i + 1), f"Song {i + 1}") for i in range(52)]
 
