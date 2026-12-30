@@ -642,6 +642,29 @@ async def test_search_block_sends_variables_declared_by_search_graphql(
     assert cursor_variable not in graphql_calls[1][1][2]
 
 
+async def test_search_paths_cap_limit_at_server_max() -> None:
+    item = make_raw_search_item("tracks", "100", "Item")
+    payload = {
+        "search": {
+            "tracks": {
+                "page": {"total": 1, "cursor": None},
+                "score": 1.0,
+                "items": [item],
+            }
+        }
+    }
+    fake = FakeZvukClient(init=None, graphql=payload, search=make_search(tracks=[]))
+    api = ZvukAPI("tok", client=fake)
+
+    await api.search_block("query", kind="tracks", limit=500)
+    graphql_call = next(call for call in fake.calls if call[0] == "graphql")
+    assert graphql_call[1][2]["limit"] == 100
+
+    await api.search("query", limit=500, tracks=True, artists=False, releases=False)
+    search_call = next(call for call in fake.calls if call[0] == "search")
+    assert search_call[2]["limit"] == 100
+
+
 async def test_library_api_wrappers_forward_arguments() -> None:
     fake = FakeZvukClient(
         init=None,

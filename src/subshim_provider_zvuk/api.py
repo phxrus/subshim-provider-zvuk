@@ -38,6 +38,7 @@ __all__ = [
     "ENV_QUALITY",
     "ENV_TOKEN",
     "SearchKind",
+    "ZVUK_SEARCH_MAX_LIMIT",
     "ZvukAPI",
     "ZvukAPIError",
     "ZvukAuthError",
@@ -52,6 +53,7 @@ __all__ = [
 
 ENV_TOKEN = "SUBSHIM_ZVUK_TOKEN"  # noqa: S105 - env var name, not a secret
 ENV_QUALITY = "SUBSHIM_ZVUK_QUALITY"
+ZVUK_SEARCH_MAX_LIMIT = 100
 
 _REQUEST_RATE_LIMIT = 5
 _DEFAULT_RETRY_AFTER_SECONDS = 60
@@ -315,6 +317,7 @@ class ZvukAPI:
         releases: bool,
     ) -> Any:
         client = await self._get_client()
+        limit = max(1, min(limit, ZVUK_SEARCH_MAX_LIMIT))
         return await self._guarded(
             client.search(
                 query,
@@ -349,7 +352,7 @@ class ZvukAPI:
         client = await self._get_client()
         variables: dict[str, Any] = {
             "query": query,
-            "limit": limit,
+            "limit": max(1, min(limit, ZVUK_SEARCH_MAX_LIMIT)),
             "tracks": kind == "tracks",
             "artists": kind == "artists",
             "releases": kind == "releases",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
@@ -23,6 +24,7 @@ from subshim.providers.subsonic.api import SubsonicError
 
 from .api import (
     SearchKind,
+    ZVUK_SEARCH_MAX_LIMIT,
     ZvukAPI,
     ZvukAPIError,
     ZvukNotFoundError,
@@ -36,8 +38,10 @@ __all__ = ["ZvukProvider"]
 _PLAYLIST_PAGE_SIZE = 50
 _PLAYLIST_MAX_PAGES = 200
 _COVER_SIZE = "1000x1000"
-_SEARCH_PAGE_SIZE = 100
+_SEARCH_PAGE_SIZE = ZVUK_SEARCH_MAX_LIMIT
 _SEARCH_MAX_PAGES = 50
+_RELEASE_MEMO_TTL_SECONDS = 900.0
+_RELEASE_MEMO_MAX_ENTRIES = 256
 _ARTIST_RELEASES_PAGE_SIZE = 100
 _ARTIST_RELEASES_MAX_PAGES = 50
 _LIBRARY_ARTIST_BATCH = 20
@@ -84,6 +88,7 @@ class ZvukProvider(MusicProvider):
             http_client=http_client,
         )
         self._configured_quality = quality
+        self._memo: dict[str, tuple[float, Any]] = {}
 
     # --- helpers ---------------------------------------------------------
 
@@ -350,6 +355,7 @@ class ZvukProvider(MusicProvider):
         artists: bool,
         releases: bool,
     ) -> Any | None:
+        limit = max(1, min(limit, ZVUK_SEARCH_MAX_LIMIT))
         try:
             return await self._api.search(
                 query,
@@ -360,6 +366,49 @@ class ZvukProvider(MusicProvider):
             )
         except ZvukNotFoundError:
             return None
+
+    def _memo_get(self, key: str) -> Any | None:
+        entry = self._memo.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if expires_at <= time.monotonic():
+            self._memo.pop(key, None)
+            return None
+        return value
+
+    def _memo_set(self, key: str, value: Any) -> None:
+        self._memo.pop(key, None)
+        self._memo[key] = (time.monotonic() + _RELEASE_MEMO_TTL_SECONDS, value)
+        while len(self._memo) > _RELEASE_MEMO_MAX_ENTRIES:
+            oldest = next(iter(self._memo))
+            self._memo.pop(oldest, None)
+
+    async def _memo_release(self, release_id: str) -> Any | None:
+        key = f"rel:{release_id}"
+        cached = self._memo_get(key)
+        if cached is not None:
+            return cached
+        try:
+            release = await self._api.get_album(release_id)
+        except ZvukAPIError:
+            return None
+        if release is None:
+            return None
+        self._memo_set(key, release)
+        return release
+
+    def _release_track_number(self, release: Any, raw_id: str) -> int | None:
+        raw_tracks = getattr(release, "tracks", None)
+        if not isinstance(raw_tracks, (list, tuple)):
+            return None
+        target = self._normalize_id(raw_id)
+        for index, release_track in enumerate(raw_tracks, start=1):
+            if release_track is None:
+                continue
+            if self._normalize_id(release_track) == target:
+                return index
+        return None
 
     @staticmethod
     def _items(block: Any) -> list[Any]:
@@ -544,7 +593,27 @@ class ZvukProvider(MusicProvider):
             return None
         if raw is None:
             return None
-        return self._to_track(raw)
+        raw_release = getattr(raw, "release", None)
+        genre = self._first_genre(raw) or self._first_genre(raw_release)
+        position = self._int_or_none(getattr(raw, "position", None))
+        if genre is not None and position is not None:
+            return self._to_track(raw)
+        release_id = self._normalize_id(raw_release)
+        if release_id is None:
+            return self._to_track(raw)
+        full_release = await self._memo_release(release_id)
+        if full_release is None:
+            return self._to_track(raw)
+        track_number = (
+            position
+            if position is not None
+            else self._release_track_number(full_release, raw_id)
+        )
+        return self._to_track(
+            raw,
+            release=full_release,
+            track_number=track_number,
+        )
 
     async def get_album(self, album_id: str) -> Album | None:
         raw_id = self._strip_id(album_id)

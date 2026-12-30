@@ -167,6 +167,33 @@ async def test_search_all_zero_counts_skips_api() -> None:
     assert fake.calls == []
 
 
+async def test_search_caps_limit_at_server_max() -> None:
+    provider, fake = _provider(
+        search=make_search(tracks=[make_track_raw("101", "Track One")])
+    )
+    tracks = await provider.search("q", limit=500)
+    assert [track.id for track in tracks] == ["zvuk:101"]
+    assert fake.calls[1][2]["limit"] == 100
+
+
+async def test_search_all_large_album_count_succeeds_and_caps_limit() -> None:
+    provider, fake = _provider(
+        search=make_search(
+            tracks=[],
+            artists=[],
+            releases=[
+                make_release_raw("10", "Album One"),
+                make_release_raw("11", "Album Two"),
+            ],
+        )
+    )
+    result = await provider.search_all("q", limit=20, artist_count=10, album_count=500)
+    assert [album.id for album in result.albums] == ["zvuk:10", "zvuk:11"]
+    kwargs = fake.calls[1][2]
+    assert kwargs["limit"] == 100
+    assert kwargs["releases"] is True
+
+
 async def test_get_track_strips_prefix_and_handles_not_found() -> None:
     provider, fake = _provider(get_track=make_track_raw("100", "Song One"))
     track = await provider.get_track("zvuk:100")
@@ -182,6 +209,77 @@ async def test_get_track_strips_prefix_and_handles_not_found() -> None:
     assert await missing.get_track("zvuk:404") is None
     none_provider, _ = _provider(get_track=None)
     assert await none_provider.get_track("zvuk:404") is None
+
+
+async def test_get_track_fills_genre_and_track_number_from_release() -> None:
+    summary = make_release_raw("10", "Summary", genres=[])
+    raw_track = make_track_raw("102", "Second Song", release=summary)
+    full_release = make_release_raw(
+        "10",
+        "Full Album",
+        genres=[SimpleNamespace(name="Rock")],
+        tracks=[
+            make_simple_track("101", "First Song"),
+            make_simple_track("102", "Second Song"),
+            make_simple_track("103", "Third Song"),
+        ],
+    )
+    provider, fake = _provider(get_track=raw_track, get_release=full_release)
+    track = await provider.get_track("zvuk:102")
+    assert track is not None
+    assert track.genre == "Rock"
+    assert track.track_number == 2
+    assert track.album == "Full Album"
+    assert fake.call_names().count("get_release") == 1
+
+
+async def test_get_track_memoizes_release_fetch() -> None:
+    summary = make_release_raw("10", "Summary", genres=[])
+    raw_track = make_track_raw("102", "Second Song", release=summary)
+    full_release = make_release_raw(
+        "10",
+        "Full Album",
+        genres=[SimpleNamespace(name="Pop")],
+        tracks=[
+            make_simple_track("101", "First Song"),
+            make_simple_track("102", "Second Song"),
+        ],
+    )
+    provider, fake = _provider(get_track=raw_track, get_release=full_release)
+    first = await provider.get_track("zvuk:102")
+    second = await provider.get_track("zvuk:102")
+    assert first is not None and second is not None
+    assert first.genre == "Pop"
+    assert second.genre == "Pop"
+    assert second.track_number == 2
+    assert fake.call_names().count("get_release") == 1
+
+
+async def test_get_track_release_fetch_failure_degrades() -> None:
+    summary = make_release_raw("10", "Summary", genres=[])
+    raw_track = make_track_raw("102", "Second Song", release=summary)
+    for failure in (NotFoundError("missing"), GraphQLError("broken")):
+        provider, _ = _provider(get_track=raw_track, get_release=failure)
+        track = await provider.get_track("zvuk:102")
+        assert track is not None
+        assert track.id == "zvuk:102"
+        assert track.genre is None
+        assert track.track_number is None
+
+
+async def test_get_track_with_genre_and_position_skips_release_fetch() -> None:
+    raw_track = make_track_raw(
+        "102",
+        "Second Song",
+        genres=[SimpleNamespace(name="Jazz")],
+        position=4,
+    )
+    provider, fake = _provider(get_track=raw_track)
+    track = await provider.get_track("zvuk:102")
+    assert track is not None
+    assert track.genre == "Jazz"
+    assert track.track_number == 4
+    assert fake.call_names().count("get_release") == 0
 
 
 async def test_get_album_maps_release_and_tracks() -> None:
