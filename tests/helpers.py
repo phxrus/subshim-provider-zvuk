@@ -7,12 +7,28 @@ from types import SimpleNamespace
 from typing import Any
 
 
+class FakeZvukRequest:
+    """Stub ``zvuk-music`` request transport recording GraphQL calls."""
+
+    def __init__(self, client: FakeZvukClient) -> None:
+        self._client = client
+
+    async def graphql(
+        self,
+        query: str,
+        operation_name: str | None = None,
+        variables: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self._client._record("graphql", query, operation_name, variables)
+
+
 class FakeZvukClient:
     """Stub ``zvuk-music`` async client recording every call."""
 
     def __init__(self, **responses: Any) -> None:
         self.responses: dict[str, Any] = responses
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self._request = FakeZvukRequest(self)
 
     async def _record(self, name: str, *args: Any, **kwargs: Any) -> Any:
         self.calls.append((name, args, kwargs))
@@ -61,6 +77,12 @@ class FakeZvukClient:
 
     async def get_track(self, track_id: Any) -> Any:
         return await self._record("get_track", track_id)
+
+    async def get_collection(self) -> Any:
+        return await self._record("get_collection")
+
+    async def get_tracks(self, track_ids: Any) -> Any:
+        return await self._record("get_tracks", track_ids)
 
     async def get_release(self, release_id: Any) -> Any:
         return await self._record("get_release", release_id)
@@ -245,6 +267,74 @@ def make_search(
         artists=make_block(artists) if artists is not None else None,
         releases=make_block(releases) if releases is not None else None,
     )
+
+
+def make_raw_search_item(
+    kind: str, item_id: str, title: str = "Item"
+) -> dict[str, Any]:
+    artist = {"id": "20", "title": "Artist One", "image": {"src": "/static/artist.jpg"}}
+    release = {
+        "id": "10",
+        "title": "Album One",
+        "date": "2020-05-01",
+        "image": {"src": "/static/album.jpg"},
+        "artists": [artist],
+    }
+    if kind == "tracks":
+        return {
+            "id": item_id,
+            "title": title,
+            "duration": 210,
+            "explicit": False,
+            "artists": [artist],
+            "release": release,
+        }
+    if kind == "artists":
+        return {"id": item_id, "title": title, "image": {"src": "/static/artist.jpg"}}
+    if kind == "releases":
+        return {
+            "id": item_id,
+            "title": title,
+            "date": "2020-05-01",
+            "image": {"src": "/static/album.jpg"},
+            "artists": [artist],
+        }
+    if kind == "playlists":
+        return {
+            "id": item_id,
+            "title": title,
+            "image": {"src": "/static/playlist.jpg"},
+        }
+    raise AssertionError(f"unknown search item kind: {kind}")
+
+
+def make_search_payload(
+    *,
+    tracks: list[dict[str, Any]] | None = None,
+    tracks_cursor: str | None = None,
+    artists: list[dict[str, Any]] | None = None,
+    artists_cursor: str | None = None,
+    releases: list[dict[str, Any]] | None = None,
+    releases_cursor: str | None = None,
+    playlists: list[dict[str, Any]] | None = None,
+    playlists_cursor: str | None = None,
+) -> dict[str, Any]:
+    search: dict[str, Any] = {"search_id": "search-1"}
+    blocks: tuple[tuple[str, list[dict[str, Any]] | None, str | None], ...] = (
+        ("tracks", tracks, tracks_cursor),
+        ("artists", artists, artists_cursor),
+        ("releases", releases, releases_cursor),
+        ("playlists", playlists, playlists_cursor),
+    )
+    for kind, items, cursor in blocks:
+        if items is None:
+            continue
+        search[kind] = {
+            "page": {"total": len(items), "cursor": cursor},
+            "score": 1.0,
+            "items": items,
+        }
+    return {"search": search}
 
 
 def make_stream(

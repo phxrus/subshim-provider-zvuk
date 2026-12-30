@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
@@ -20,6 +21,7 @@ from subshim.core.models import (
 from subshim.core.provider import MusicProvider, ProviderFeature, SearchResult
 
 from .api import (
+    SearchKind,
     ZvukAPI,
     ZvukAPIError,
     ZvukNotFoundError,
@@ -33,6 +35,13 @@ __all__ = ["ZvukProvider"]
 _PLAYLIST_PAGE_SIZE = 50
 _PLAYLIST_MAX_PAGES = 200
 _COVER_SIZE = "1000x1000"
+_SEARCH_PAGE_SIZE = 100
+_SEARCH_MAX_PAGES = 50
+_ARTIST_RELEASES_PAGE_SIZE = 100
+_ARTIST_RELEASES_MAX_PAGES = 50
+_LIBRARY_ARTIST_BATCH = 20
+_LIBRARY_RELEASE_BATCH = 50
+_LIBRARY_TRACK_BATCH = 50
 
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+)(.*)$")
@@ -46,6 +55,7 @@ class ZvukProvider(MusicProvider):
     capabilities: ClassVar[frozenset[ProviderFeature]] = frozenset(
         {
             ProviderFeature.SEARCH,
+            ProviderFeature.SEARCH_OFFSETS,
             ProviderFeature.GET_TRACK,
             ProviderFeature.GET_ALBUM,
             ProviderFeature.GET_ARTIST,
@@ -53,6 +63,7 @@ class ZvukProvider(MusicProvider):
             ProviderFeature.COVER_ART,
             ProviderFeature.LYRICS,
             ProviderFeature.PLAYLISTS,
+            ProviderFeature.LIBRARY_TRACKS,
         }
     )
 
@@ -229,17 +240,22 @@ class ZvukProvider(MusicProvider):
         )
 
     def _to_artist(
-        self, raw: Any, *, releases_map: dict[str, Any] | None = None
+        self,
+        raw: Any,
+        *,
+        releases_map: dict[str, Any] | None = None,
+        releases: list[Any] | None = None,
     ) -> Artist:
-        releases_raw = getattr(raw, "releases", None)
+        releases_raw = (
+            releases if releases is not None else getattr(raw, "releases", None)
+        )
         albums: list[Album] = []
         seen: set[str] = set()
         if isinstance(releases_raw, (list, tuple)):
             for release_raw in releases_raw:
                 if release_raw is None:
                     continue
-                release_id = getattr(release_raw, "id", None)
-                key = str(release_id) if release_id is not None else ""
+                key = self._normalize_id(release_raw) or ""
                 if key and key in seen:
                     continue
                 if key:
@@ -400,6 +416,107 @@ class ZvukProvider(MusicProvider):
                 ]
         return SearchResult(tracks=tracks, artists=artists, albums=albums)
 
+    async def _search_kind_items(
+        self,
+        query: str,
+        *,
+        kind: SearchKind,
+        offset: int,
+        count: int,
+    ) -> list[Any]:
+        """Return a page of raw results for one search kind.
+
+        Every request uses the server's maximum page size (100) so local pages
+        are slices of one deterministic result window. Deeper offsets follow
+        ``page.cursor`` and dedupe by id because the upstream rank order can
+        shift between cursor pages; ``page.total`` is ignored because it is
+        not consistent across query shapes.
+        """
+        start = max(offset, 0)
+        wanted = max(count, 0)
+        if wanted == 0:
+            return []
+        need = start + wanted
+        items: list[Any] = []
+        seen_ids: set[str] = set()
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        for _ in range(_SEARCH_MAX_PAGES):
+            try:
+                block = await self._api.search_block(
+                    query,
+                    kind=kind,
+                    limit=_SEARCH_PAGE_SIZE,
+                    cursor=cursor,
+                )
+            except ZvukNotFoundError:
+                break
+            page_items = self._items(block)
+            for raw in page_items:
+                key = self._normalize_id(raw)
+                if key is not None:
+                    if key in seen_ids:
+                        continue
+                    seen_ids.add(key)
+                items.append(raw)
+            if len(items) >= need:
+                break
+            page = getattr(block, "page", None) if block is not None else None
+            next_cursor = getattr(page, "cursor", None) if page is not None else None
+            if (
+                not page_items
+                or not isinstance(next_cursor, str)
+                or not next_cursor
+                or next_cursor == cursor
+                or next_cursor in seen_cursors
+            ):
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        return items[start : start + wanted]
+
+    async def search_page(
+        self,
+        query: str,
+        *,
+        song_count: int = 20,
+        song_offset: int = 0,
+        artist_count: int = 10,
+        artist_offset: int = 0,
+        album_count: int = 10,
+        album_offset: int = 0,
+    ) -> SearchResult:
+        track_limit = max(song_count, 0)
+        artists_limit = max(artist_count, 0)
+        albums_limit = max(album_count, 0)
+        if not query.strip() or (
+            track_limit == 0 and artists_limit == 0 and albums_limit == 0
+        ):
+            return SearchResult()
+        tracks = await self._search_kind_items(
+            query,
+            kind="tracks",
+            offset=song_offset,
+            count=track_limit,
+        )
+        artists = await self._search_kind_items(
+            query,
+            kind="artists",
+            offset=artist_offset,
+            count=artists_limit,
+        )
+        releases = await self._search_kind_items(
+            query,
+            kind="releases",
+            offset=album_offset,
+            count=albums_limit,
+        )
+        return SearchResult(
+            tracks=[self._to_track(raw) for raw in tracks],
+            artists=[self._to_artist(raw) for raw in artists],
+            albums=[self._to_album(raw) for raw in releases],
+        )
+
     # --- catalog ---------------------------------------------------------
 
     async def get_track(self, track_id: str) -> Track | None:
@@ -426,43 +543,328 @@ class ZvukProvider(MusicProvider):
             return None
         return self._to_album(raw)
 
+    @staticmethod
+    def _raw_list(value: Any) -> list[Any]:
+        if not isinstance(value, (list, tuple)):
+            return []
+        return [item for item in value if item is not None]
+
+    @staticmethod
+    def _batches(values: list[str], size: int) -> list[list[str]]:
+        return [values[index : index + size] for index in range(0, len(values), size)]
+
+    def _unique_raws(self, values: Any) -> list[Any]:
+        unique: list[Any] = []
+        seen: set[str] = set()
+        for item in self._raw_list(values):
+            key = self._normalize_id(item)
+            if key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            unique.append(item)
+        return unique
+
+    def _first_raw_artist(self, raw_artists: Any) -> Any | None:
+        for artist in self._raw_list(raw_artists):
+            if self._normalize_id(artist) is not None:
+                return artist
+        return None
+
+    def _collection_ids(self, raw_collection: Any, field: str) -> list[str]:
+        items = self._raw_list(getattr(raw_collection, field, None))
+        ids: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            key = self._normalize_id(item)
+            if key is not None and key not in seen:
+                seen.add(key)
+                ids.append(key)
+        return ids
+
+    async def _fetch_artists_with_releases(
+        self, artist_ids: list[str]
+    ) -> list[tuple[Any, list[Any]]]:
+        """Fetch artists with release summaries, paging beyond 100 releases."""
+        fetched: list[tuple[Any, list[Any]]] = []
+        for batch in self._batches(artist_ids, _LIBRARY_ARTIST_BATCH):
+            try:
+                raw_artists = await self._api.get_artists(
+                    batch,
+                    with_releases=True,
+                    releases_limit=_ARTIST_RELEASES_PAGE_SIZE,
+                )
+            except ZvukNotFoundError:
+                continue
+            by_id: dict[str, Any] = {}
+            for raw_artist in self._raw_list(raw_artists):
+                artist_id = self._normalize_id(raw_artist)
+                if artist_id is not None and artist_id not in by_id:
+                    by_id[artist_id] = raw_artist
+            for artist_id in batch:
+                raw_artist = by_id.get(artist_id)
+                if raw_artist is None:
+                    continue
+                initial_page = self._raw_list(getattr(raw_artist, "releases", None))
+                releases = self._unique_raws(initial_page)
+                page = initial_page
+                offset = _ARTIST_RELEASES_PAGE_SIZE
+                for _ in range(_ARTIST_RELEASES_MAX_PAGES):
+                    if len(page) < _ARTIST_RELEASES_PAGE_SIZE:
+                        break
+                    try:
+                        extra_artists = await self._api.get_artists(
+                            [artist_id],
+                            with_releases=True,
+                            releases_limit=_ARTIST_RELEASES_PAGE_SIZE,
+                            releases_offset=offset,
+                        )
+                    except ZvukNotFoundError:
+                        break
+                    extra_artist = next(
+                        (
+                            candidate
+                            for candidate in self._raw_list(extra_artists)
+                            if self._normalize_id(candidate) == artist_id
+                        ),
+                        None,
+                    )
+                    if extra_artist is None:
+                        break
+                    page = self._raw_list(getattr(extra_artist, "releases", None))
+                    if not page:
+                        break
+                    known = {self._normalize_id(release) for release in releases}
+                    added = 0
+                    for release in page:
+                        release_id = self._normalize_id(release)
+                        if release_id is None or release_id in known:
+                            continue
+                        known.add(release_id)
+                        releases.append(release)
+                        added += 1
+                    if added == 0 or len(page) < _ARTIST_RELEASES_PAGE_SIZE:
+                        break
+                    offset += len(page)
+                fetched.append((raw_artist, releases))
+        return fetched
+
+    async def _fetch_full_releases(self, release_ids: list[str]) -> dict[str, Any]:
+        full_releases: dict[str, Any] = {}
+        for batch in self._batches(release_ids, _LIBRARY_RELEASE_BATCH):
+            try:
+                releases = await self._api.get_releases(batch)
+            except ZvukNotFoundError:
+                continue
+            for release in self._raw_list(releases):
+                release_id = self._normalize_id(release)
+                if release_id is not None:
+                    full_releases[release_id] = release
+        return full_releases
+
+    async def _fetch_tracks(self, track_ids: list[str]) -> list[Any]:
+        tracks: list[Any] = []
+        for batch in self._batches(track_ids, _LIBRARY_TRACK_BATCH):
+            try:
+                raw_tracks = await self._api.get_tracks(batch)
+            except ZvukNotFoundError:
+                continue
+            by_id: dict[str, Any] = {}
+            for raw_track in self._raw_list(raw_tracks):
+                track_id = self._normalize_id(raw_track)
+                if track_id is not None and track_id not in by_id:
+                    by_id[track_id] = raw_track
+            for track_id in batch:
+                raw_track = by_id.get(track_id)
+                if raw_track is not None:
+                    tracks.append(raw_track)
+        return tracks
+
+    def _release_with_liked_tracks(
+        self, raw_release: Any, liked_tracks: list[Any]
+    ) -> Any:
+        existing = self._raw_list(getattr(raw_release, "tracks", None))
+        known = {self._normalize_id(track) for track in existing}
+        missing: list[Any] = []
+        for track in liked_tracks:
+            if track is None:
+                continue
+            track_id = self._normalize_id(track)
+            if track_id is not None and track_id in known:
+                continue
+            if track_id is not None:
+                known.add(track_id)
+            missing.append(track)
+        if not missing:
+            return raw_release
+        return SimpleNamespace(
+            id=getattr(raw_release, "id", None),
+            title=getattr(raw_release, "title", None),
+            date=getattr(raw_release, "date", None),
+            image=getattr(raw_release, "image", None),
+            explicit=getattr(raw_release, "explicit", False),
+            artists=getattr(raw_release, "artists", None) or [],
+            genres=getattr(raw_release, "genres", None) or [],
+            tracks=existing + missing,
+        )
+
     async def get_artist(self, artist_id: str) -> Artist | None:
         raw_id = self._strip_id(artist_id)
         if not raw_id:
             return None
+        fetched = await self._fetch_artists_with_releases([raw_id])
+        if not fetched:
+            return None
+        raw, releases = fetched[0]
+        release_ids = [
+            release_id
+            for release in releases
+            if (release_id := self._normalize_id(release)) is not None
+        ]
+        full_map = await self._fetch_full_releases(release_ids)
+        return self._to_artist(raw, releases_map=full_map, releases=releases)
+
+    async def get_all_artists(self) -> list[Artist]:
+        """Build the artist -> albums -> tracks hierarchy from user likes.
+
+        Zvuk has no full-catalog listing. The library is the user's collection:
+        liked artists (with their discographies), liked releases and liked
+        tracks. Releases are fetched in batches and discoveries with more than
+        100 releases use ``releases_offset`` paging.
+        """
         try:
-            raw_artists = await self._api.get_artists([raw_id], with_releases=True)
+            collection = await self._api.get_collection()
         except ZvukNotFoundError:
-            return None
-        artists = (
-            [item for item in (raw_artists or []) if item is not None]
-            if isinstance(raw_artists, (list, tuple))
-            else []
-        )
-        if not artists:
-            return None
-        raw = artists[0]
-        releases_raw = getattr(raw, "releases", None)
-        release_ids: list[str] = []
-        if isinstance(releases_raw, (list, tuple)):
-            for release in releases_raw:
-                rid = getattr(release, "id", None)
-                if rid is not None and str(rid):
-                    release_ids.append(str(rid))
-        full_map: dict[str, Any] = {}
-        if release_ids:
-            try:
-                full_releases = await self._api.get_releases(release_ids)
-            except ZvukNotFoundError:
-                full_releases = []
-            if isinstance(full_releases, (list, tuple)):
-                for release in full_releases:
-                    if release is None:
-                        continue
-                    rid = getattr(release, "id", None)
-                    if rid is not None and str(rid):
-                        full_map[str(rid)] = release
-        return self._to_artist(raw, releases_map=full_map)
+            return []
+        if collection is None:
+            return []
+        liked_artist_ids = self._collection_ids(collection, "artists")
+        liked_release_ids = self._collection_ids(collection, "releases")
+        liked_track_ids = self._collection_ids(collection, "tracks")
+        if not liked_artist_ids and not liked_release_ids and not liked_track_ids:
+            return []
+
+        fetched_artists = await self._fetch_artists_with_releases(liked_artist_ids)
+        raw_artists: dict[str, Any] = {}
+        artist_order: list[str] = []
+        artist_release_ids: dict[str, list[str]] = {}
+        artist_release_seen: dict[str, set[str]] = {}
+        release_summaries: dict[str, Any] = {}
+
+        def ensure_artist(raw_artist: Any) -> str | None:
+            artist_id = self._normalize_id(raw_artist)
+            if artist_id is None:
+                return None
+            if artist_id not in raw_artists:
+                raw_artists[artist_id] = raw_artist
+            if artist_id not in artist_release_ids:
+                artist_release_ids[artist_id] = []
+                artist_release_seen[artist_id] = set()
+            if artist_id not in artist_order:
+                artist_order.append(artist_id)
+            return artist_id
+
+        for raw_artist, summaries in fetched_artists:
+            artist_id = ensure_artist(raw_artist)
+            if artist_id is None:
+                continue
+            for summary in summaries:
+                release_id = self._normalize_id(summary)
+                if release_id is None:
+                    continue
+                if release_id not in release_summaries:
+                    release_summaries[release_id] = summary
+                if release_id not in artist_release_seen[artist_id]:
+                    artist_release_seen[artist_id].add(release_id)
+                    artist_release_ids[artist_id].append(release_id)
+
+        liked_tracks_by_release: dict[str, list[Any]] = {}
+        liked_track_release_order: list[str] = []
+        track_artist_by_release: dict[str, Any] = {}
+        for raw_track in await self._fetch_tracks(liked_track_ids):
+            summary = getattr(raw_track, "release", None)
+            release_id = self._normalize_id(summary)
+            if release_id is None:
+                continue
+            if release_id not in release_summaries:
+                release_summaries[release_id] = summary
+            if release_id not in liked_tracks_by_release:
+                liked_tracks_by_release[release_id] = []
+                liked_track_release_order.append(release_id)
+            liked_tracks_by_release[release_id].append(raw_track)
+            if release_id not in track_artist_by_release:
+                track_artist = self._first_raw_artist(
+                    getattr(raw_track, "artists", None)
+                )
+                if track_artist is not None:
+                    track_artist_by_release[release_id] = track_artist
+
+        release_order: list[str] = []
+        seen_release_ids: set[str] = set()
+        for artist_id in artist_order:
+            for release_id in artist_release_ids.get(artist_id, []):
+                if release_id not in seen_release_ids:
+                    seen_release_ids.add(release_id)
+                    release_order.append(release_id)
+        for release_id in liked_release_ids:
+            if release_id not in seen_release_ids:
+                seen_release_ids.add(release_id)
+                release_order.append(release_id)
+        for release_id in liked_track_release_order:
+            if release_id not in seen_release_ids:
+                seen_release_ids.add(release_id)
+                release_order.append(release_id)
+
+        full_releases = await self._fetch_full_releases(release_order)
+
+        def attach_release(artist_id: str, release_id: str) -> None:
+            if release_id in artist_release_seen[artist_id]:
+                return
+            artist_release_seen[artist_id].add(release_id)
+            artist_release_ids[artist_id].append(release_id)
+
+        for release_id in liked_release_ids:
+            raw_release = full_releases.get(release_id) or release_summaries.get(
+                release_id
+            )
+            raw_artist = self._first_raw_artist(getattr(raw_release, "artists", None))
+            artist_id = ensure_artist(raw_artist) if raw_artist is not None else None
+            if artist_id is not None:
+                attach_release(artist_id, release_id)
+
+        for release_id in liked_track_release_order:
+            raw_artist = track_artist_by_release.get(release_id)
+            if raw_artist is None:
+                raw_release = full_releases.get(release_id) or release_summaries.get(
+                    release_id
+                )
+                raw_artist = self._first_raw_artist(
+                    getattr(raw_release, "artists", None)
+                )
+            artist_id = ensure_artist(raw_artist) if raw_artist is not None else None
+            if artist_id is not None:
+                attach_release(artist_id, release_id)
+
+        result: list[Artist] = []
+        for artist_id in artist_order:
+            raw_artist = raw_artists.get(artist_id)
+            if raw_artist is None:
+                continue
+            release_objects: list[Any] = []
+            for release_id in artist_release_ids.get(artist_id, []):
+                raw_release = full_releases.get(release_id) or release_summaries.get(
+                    release_id
+                )
+                if raw_release is None:
+                    continue
+                liked_tracks = liked_tracks_by_release.get(release_id)
+                if liked_tracks:
+                    raw_release = self._release_with_liked_tracks(
+                        raw_release, liked_tracks
+                    )
+                release_objects.append(raw_release)
+            result.append(self._to_artist(raw_artist, releases=release_objects))
+        return result
 
     # --- streaming -------------------------------------------------------
 

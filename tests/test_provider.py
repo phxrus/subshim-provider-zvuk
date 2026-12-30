@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 import pytest
-from subshim.core.models import Artist, Lyrics, Playlist, Quality, Track
+from subshim.core.models import Album, Artist, Lyrics, Playlist, Quality, Track
 from subshim.core.provider import CAPABILITY_METHOD_MAP, ProviderFeature
 from zvuk_music.exceptions import BotDetectedError, NotFoundError
 
@@ -20,8 +20,10 @@ from tests.helpers import (
     FakeZvukClient,
     make_artist_raw,
     make_playlist_raw,
+    make_raw_search_item,
     make_release_raw,
     make_search,
+    make_search_payload,
     make_simple_track,
     make_track_raw,
 )
@@ -36,6 +38,7 @@ def test_declared_capabilities_are_implemented() -> None:
     expected = frozenset(
         {
             ProviderFeature.SEARCH,
+            ProviderFeature.SEARCH_OFFSETS,
             ProviderFeature.GET_TRACK,
             ProviderFeature.GET_ALBUM,
             ProviderFeature.GET_ARTIST,
@@ -43,6 +46,7 @@ def test_declared_capabilities_are_implemented() -> None:
             ProviderFeature.COVER_ART,
             ProviderFeature.LYRICS,
             ProviderFeature.PLAYLISTS,
+            ProviderFeature.LIBRARY_TRACKS,
         }
     )
     assert ZvukProvider.capabilities == expected
@@ -240,7 +244,7 @@ async def test_get_artist_maps_releases_with_track_lists() -> None:
     assert fake.calls[1] == (
         "get_artists",
         (["20"],),
-        {"with_releases": True},
+        {"with_releases": True, "releases_limit": 100},
     )
     assert fake.calls[2] == ("get_releases", (["10"],), {})
 
@@ -266,6 +270,424 @@ async def test_get_artist_uses_popular_track_count_when_present() -> None:
     artist = await provider.get_artist("zvuk:20")
     assert artist is not None
     assert artist.track_count == 3
+
+
+async def test_search_page_slices_sections_with_fixed_limit() -> None:
+    payload = make_search_payload(
+        tracks=[
+            make_raw_search_item("tracks", str(1000 + i), f"Track {i}")
+            for i in range(4)
+        ],
+        artists=[
+            make_raw_search_item("artists", str(2000 + i), f"Artist {i}")
+            for i in range(3)
+        ],
+        releases=[
+            make_raw_search_item("releases", str(3000 + i), f"Album {i}")
+            for i in range(3)
+        ],
+    )
+    provider, fake = _provider(graphql=payload)
+    result = await provider.search_page(
+        "query",
+        song_count=2,
+        song_offset=1,
+        artist_count=2,
+        artist_offset=1,
+        album_count=2,
+        album_offset=1,
+    )
+    assert [track.id for track in result.tracks] == ["zvuk:1001", "zvuk:1002"]
+    assert [artist.id for artist in result.artists] == ["zvuk:2001", "zvuk:2002"]
+    assert [album.id for album in result.albums] == ["zvuk:3001", "zvuk:3002"]
+    assert isinstance(result.tracks[0], Track)
+    assert isinstance(result.artists[0], Artist)
+    assert all(isinstance(album, Album) for album in result.albums)
+    graphql_variables = [args[2] for name, args, _ in fake.calls if name == "graphql"]
+    assert graphql_variables == [
+        {
+            "query": "query",
+            "limit": 100,
+            "tracks": True,
+            "artists": False,
+            "releases": False,
+            "playlists": False,
+        },
+        {
+            "query": "query",
+            "limit": 100,
+            "tracks": False,
+            "artists": True,
+            "releases": False,
+            "playlists": False,
+        },
+        {
+            "query": "query",
+            "limit": 100,
+            "tracks": False,
+            "artists": False,
+            "releases": True,
+            "playlists": False,
+        },
+    ]
+
+
+async def test_search_page_blank_query_zero_counts_and_negative_offsets() -> None:
+    payload = make_search_payload(
+        tracks=[make_raw_search_item("tracks", "1000", "Track 0")],
+        artists=[make_raw_search_item("artists", "2000", "Artist 0")],
+        releases=[make_raw_search_item("releases", "3000", "Album 0")],
+    )
+    provider, fake = _provider(graphql=payload)
+
+    blank = await provider.search_page(
+        "  ", song_count=5, artist_count=5, album_count=5
+    )
+    assert blank.tracks == []
+    assert blank.artists == []
+    assert blank.albums == []
+    assert fake.calls == []
+
+    zero = await provider.search_page(
+        "query", song_count=0, artist_count=0, album_count=0
+    )
+    assert zero.tracks == []
+    assert zero.artists == []
+    assert zero.albums == []
+    assert fake.calls == []
+
+    result = await provider.search_page(
+        "query",
+        song_count=1,
+        song_offset=-5,
+        artist_count=-1,
+        album_count=1,
+        album_offset=-2,
+    )
+    assert [track.id for track in result.tracks] == ["zvuk:1000"]
+    assert result.artists == []
+    assert [album.id for album in result.albums] == ["zvuk:3000"]
+    graphql_variables = [args[2] for name, args, _ in fake.calls if name == "graphql"]
+    assert len(graphql_variables) == 2
+    assert graphql_variables[0]["tracks"] is True
+    assert graphql_variables[1]["releases"] is True
+
+
+async def test_search_page_walks_cursor_dedupes_and_ignores_total() -> None:
+    pages = [
+        make_search_payload(
+            tracks=[
+                make_raw_search_item("tracks", "1000", "Track 0"),
+                make_raw_search_item("tracks", "1001", "Track 1"),
+            ],
+            tracks_cursor="c1",
+        ),
+        make_search_payload(
+            tracks=[
+                make_raw_search_item("tracks", "1001", "Track 1"),
+                make_raw_search_item("tracks", "1002", "Track 2"),
+            ],
+            tracks_cursor="c2",
+        ),
+        make_search_payload(tracks=[make_raw_search_item("tracks", "1003", "Track 3")]),
+    ]
+    for index, page in enumerate(pages):
+        page["search"]["tracks"]["page"]["total"] = 999 - index
+
+    def respond(
+        query: str,
+        operation_name: str | None,
+        variables: dict[str, Any],
+    ) -> dict[str, Any]:
+        assert operation_name == "search"
+        assert query
+        assert variables["tracks"] is True
+        assert variables["artists"] is False
+        assert variables["releases"] is False
+        assert variables["limit"] == 100
+        cursor = variables.get("trackCursor")
+        if cursor is None:
+            return pages[0]
+        if cursor == "c1":
+            return pages[1]
+        if cursor == "c2":
+            return pages[2]
+        raise AssertionError(f"unexpected cursor: {cursor}")
+
+    provider, fake = _provider(graphql=respond)
+    result = await provider.search_page(
+        "query", song_count=2, song_offset=2, artist_count=0, album_count=0
+    )
+    assert [track.id for track in result.tracks] == ["zvuk:1002", "zvuk:1003"]
+    graphql_variables = [args[2] for name, args, _ in fake.calls if name == "graphql"]
+    assert [variables.get("trackCursor") for variables in graphql_variables] == [
+        None,
+        "c1",
+        "c2",
+    ]
+
+
+async def test_search_page_stops_on_repeated_cursor() -> None:
+    payload = make_search_payload(
+        tracks=[
+            make_raw_search_item("tracks", "1000", "Track 0"),
+            make_raw_search_item("tracks", "1001", "Track 1"),
+        ],
+        tracks_cursor="same",
+    )
+    provider, fake = _provider(graphql=payload)
+    result = await provider.search_page(
+        "query", song_count=2, song_offset=2, artist_count=0, album_count=0
+    )
+    assert result.tracks == []
+    graphql_variables = [args[2] for name, args, _ in fake.calls if name == "graphql"]
+    assert len(graphql_variables) == 2
+    assert graphql_variables[0].get("trackCursor") is None
+    assert graphql_variables[1].get("trackCursor") == "same"
+
+
+async def test_get_all_artists_builds_collection_hierarchy() -> None:
+    collection = SimpleNamespace(
+        artists=[SimpleNamespace(id="a1")],
+        releases=[SimpleNamespace(id="r3")],
+        tracks=[SimpleNamespace(id="t2"), SimpleNamespace(id="t1")],
+    )
+    artist_one = make_artist_raw(
+        "a1",
+        "Artist One",
+        releases=[SimpleNamespace(id="r1"), SimpleNamespace(id="r2")],
+    )
+    artist_two = make_artist_raw("a2", "Artist Two")
+    artist_three = make_artist_raw("a3", "Artist Three")
+    release_summaries = {
+        "r1": make_release_raw("r1", "Album One", artists=[artist_one]),
+        "r2": make_release_raw("r2", "Album Two", artists=[artist_one]),
+        "r3": make_release_raw("r3", "Liked Release", artists=[artist_two]),
+        "r4": make_release_raw("r4", "Track Release", artists=[artist_three]),
+    }
+    full_releases = {
+        "r1": make_release_raw(
+            "r1",
+            "Album One",
+            artists=[artist_one],
+            tracks=[
+                make_simple_track(
+                    "1001",
+                    "Discography Track",
+                    artists=[artist_one],
+                ),
+                make_simple_track(
+                    "t2",
+                    "Liked Track On Existing Release",
+                    artists=[artist_one],
+                ),
+            ],
+        ),
+        "r2": make_release_raw(
+            "r2",
+            "Album Two",
+            artists=[artist_one],
+            tracks=[make_simple_track("1002", "Second Track", artists=[artist_one])],
+        ),
+        "r3": make_release_raw(
+            "r3",
+            "Liked Release",
+            artists=[artist_two],
+            tracks=[
+                make_simple_track("3001", "Liked Release Track", artists=[artist_two])
+            ],
+        ),
+        "r4": make_release_raw(
+            "r4",
+            "Track Release",
+            artists=[artist_three],
+            tracks=[make_simple_track("t1", "Liked Track", artists=[artist_three])],
+        ),
+    }
+    liked_tracks = {
+        "t2": make_simple_track(
+            "t2",
+            "Liked Track On Existing Release",
+            artists=[artist_one],
+            release=release_summaries["r1"],
+        ),
+        "t1": make_simple_track(
+            "t1",
+            "Liked Track",
+            artists=[artist_three],
+            release=release_summaries["r4"],
+        ),
+    }
+
+    def fake_get_artists(
+        artist_ids: list[str],
+        *,
+        with_releases: bool = False,
+        **kwargs: Any,
+    ) -> list[Any]:
+        assert artist_ids == ["a1"]
+        assert with_releases is True
+        assert kwargs == {"releases_limit": 100}
+        return [artist_one]
+
+    def fake_get_tracks(track_ids: list[str]) -> list[Any]:
+        return [liked_tracks[track_id] for track_id in track_ids]
+
+    def fake_get_releases(release_ids: list[str]) -> list[Any]:
+        return [full_releases[release_id] for release_id in release_ids]
+
+    provider, fake = _provider(
+        get_collection=collection,
+        get_artists=fake_get_artists,
+        get_tracks=fake_get_tracks,
+        get_releases=fake_get_releases,
+    )
+    artists = await provider.get_all_artists()
+    assert [artist.id for artist in artists] == [
+        "zvuk:a1",
+        "zvuk:a2",
+        "zvuk:a3",
+    ]
+    assert [album.id for album in artists[0].albums] == ["zvuk:r1", "zvuk:r2"]
+    assert [track.id for track in artists[0].albums[0].tracks] == [
+        "zvuk:1001",
+        "zvuk:t2",
+    ]
+    assert artists[0].track_count == 3
+    assert [album.id for album in artists[1].albums] == ["zvuk:r3"]
+    assert [track.id for track in artists[1].albums[0].tracks] == ["zvuk:3001"]
+    assert [album.id for album in artists[2].albums] == ["zvuk:r4"]
+    assert [track.id for track in artists[2].albums[0].tracks] == ["zvuk:t1"]
+
+    get_artists_calls = [
+        (args, kwargs) for name, args, kwargs in fake.calls if name == "get_artists"
+    ]
+    assert get_artists_calls == [
+        ((["a1"],), {"with_releases": True, "releases_limit": 100})
+    ]
+    get_tracks_calls = [args for name, args, _ in fake.calls if name == "get_tracks"]
+    assert get_tracks_calls == [(["t2", "t1"],)]
+    get_releases_calls = [
+        args for name, args, _ in fake.calls if name == "get_releases"
+    ]
+    assert get_releases_calls == [(["r1", "r2", "r3", "r4"],)]
+
+
+async def test_get_all_artists_pages_releases_beyond_100_and_batches_tracks() -> None:
+    collection = SimpleNamespace(
+        artists=[SimpleNamespace(id="a1")], releases=[], tracks=[]
+    )
+    first_summaries = [SimpleNamespace(id=f"r{index:03d}") for index in range(100)]
+    extra_summaries = [SimpleNamespace(id="r100"), SimpleNamespace(id="r101")]
+    full_releases = {
+        summary.id: make_release_raw(summary.id, f"Album {summary.id}")
+        for summary in first_summaries + extra_summaries
+    }
+    get_artists_calls: list[dict[str, Any]] = []
+
+    def fake_get_artists(
+        artist_ids: list[str],
+        *,
+        with_releases: bool = False,
+        **kwargs: Any,
+    ) -> list[Any]:
+        assert artist_ids == ["a1"]
+        assert with_releases is True
+        get_artists_calls.append({"ids": artist_ids, **kwargs})
+        offset = kwargs.get("releases_offset", 0)
+        summaries = first_summaries if offset == 0 else extra_summaries
+        return [make_artist_raw("a1", "Prolific", releases=summaries)]
+
+    def fake_get_releases(release_ids: list[str]) -> list[Any]:
+        return [full_releases[release_id] for release_id in release_ids]
+
+    provider, fake = _provider(
+        get_collection=collection,
+        get_artists=fake_get_artists,
+        get_releases=fake_get_releases,
+    )
+    artists = await provider.get_all_artists()
+    assert len(artists) == 1
+    assert artists[0].album_count == 102
+    assert [album.id for album in artists[0].albums][-2:] == [
+        "zvuk:r100",
+        "zvuk:r101",
+    ]
+    assert get_artists_calls == [
+        {"ids": ["a1"], "releases_limit": 100},
+        {"ids": ["a1"], "releases_limit": 100, "releases_offset": 100},
+    ]
+    get_releases_calls = [
+        args for name, args, _ in fake.calls if name == "get_releases"
+    ]
+    assert [len(args[0]) for args in get_releases_calls] == [50, 50, 2]
+
+
+async def test_get_all_artists_keeps_liked_track_when_release_missing() -> None:
+    collection = SimpleNamespace(
+        artists=[], releases=[], tracks=[SimpleNamespace(id="t1")]
+    )
+    artist = make_artist_raw("a1", "Artist One")
+    release_summary = make_release_raw("r1", "Track Album", artists=[artist])
+    liked_track = make_simple_track(
+        "t1", "Liked Track", artists=[artist], release=release_summary
+    )
+    provider, _ = _provider(
+        get_collection=collection,
+        get_tracks=lambda track_ids: [liked_track] if "t1" in track_ids else [],
+        get_releases=NotFoundError("missing"),
+    )
+    artists = await provider.get_all_artists()
+    assert [artist.id for artist in artists] == ["zvuk:a1"]
+    assert artists[0].album_count == 1
+    album = artists[0].albums[0]
+    assert album.id == "zvuk:r1"
+    assert album.title == "Track Album"
+    assert [track.id for track in album.tracks] == ["zvuk:t1"]
+
+
+async def test_get_all_artists_empty_and_missing_collection() -> None:
+    empty, fake_empty = _provider(
+        get_collection=SimpleNamespace(artists=[], releases=[], tracks=[])
+    )
+    assert await empty.get_all_artists() == []
+    assert [name for name in fake_empty.call_names() if name != "init"] == [
+        "get_collection"
+    ]
+
+    missing, fake_missing = _provider(get_collection=NotFoundError("missing"))
+    assert await missing.get_all_artists() == []
+    assert [name for name in fake_missing.call_names() if name != "init"] == [
+        "get_collection"
+    ]
+
+
+async def test_get_artist_pages_releases_beyond_100() -> None:
+    first_summaries = [SimpleNamespace(id=f"r{index:03d}") for index in range(100)]
+    extra_summaries = [SimpleNamespace(id="r100")]
+    get_artists_calls: list[dict[str, Any]] = []
+
+    def fake_get_artists(
+        artist_ids: list[str],
+        *,
+        with_releases: bool = False,
+        **kwargs: Any,
+    ) -> list[Any]:
+        assert artist_ids == ["a1"]
+        assert with_releases is True
+        get_artists_calls.append(dict(kwargs))
+        offset = kwargs.get("releases_offset", 0)
+        summaries = first_summaries if offset == 0 else extra_summaries
+        return [make_artist_raw("a1", "Prolific", releases=summaries)]
+
+    provider, _ = _provider(get_artists=fake_get_artists, get_releases=[])
+    artist = await provider.get_artist("zvuk:a1")
+    assert artist is not None
+    assert artist.album_count == 101
+    assert get_artists_calls == [
+        {"releases_limit": 100},
+        {"releases_limit": 100, "releases_offset": 100},
+    ]
 
 
 async def test_lyrics_synced_lrc_parsing() -> None:
