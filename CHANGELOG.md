@@ -4,6 +4,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- `get_album_list` (Subsonic `getAlbumList2`) backed by an editorial playlist
+  pool: collects release ids from the editorial playlists (up to 50 tracks per
+  playlist, deduped in encounter order, capped at 120), fetches full releases
+  in batches of 50 and memoizes the album pool under `editorial:albums` for
+  900 s in the bounded cache. `random` shuffles a local copy,
+  `newest`/`recent`/`byYear` sort by release year descending,
+  `alphabeticalByName`/`alphabeticalByArtist` sort case-insensitively, and
+  other list types return an empty list. Failed playlist or release chunks are
+  skipped without memoizing a partial pool. No new capability is declared.
+
 ### Changed
 - Search requests are capped at Zvuk's server maximum `limit=100` in every
   search path (`search`, `search_all`, `search_page`/`search_block` and raw

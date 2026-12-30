@@ -1461,3 +1461,216 @@ async def test_delete_playlist_missing_maps_to_core_not_found() -> None:
     assert type(exc_info.value) is SubsonicError
     assert exc_info.value.code == 70
     assert exc_info.value.message == "Playlist not found"
+
+
+def _pool_track(release: Any) -> Any:
+    return SimpleNamespace(release=release)
+
+
+def _album_list_provider(
+    releases: list[Any],
+    *,
+    playlist_ids: list[str] | None = None,
+) -> tuple[ZvukProvider, FakeZvukClient]:
+    pool_tracks = [_pool_track({"id": raw.id}) for raw in releases]
+    return _provider(
+        get_editorial_playlist_ids=playlist_ids or ["ed0"],
+        get_playlist_tracks=pool_tracks,
+        get_releases=releases,
+    )
+
+
+async def test_get_album_list_builds_editorial_pool_and_memoizes() -> None:
+    playlist_ids = [f"ed{index}" for index in range(3)]
+
+    def playlist_tracks(
+        playlist_id: str, *, limit: int = 50, offset: int = 0
+    ) -> list[Any]:
+        index = int(playlist_id[2:])
+        assert limit == 50
+        assert offset == 0
+        start = index * 47
+        tracks = [_pool_track({"id": f"r{start + step:03d}"}) for step in range(48)]
+        tracks.extend([_pool_track({}), _pool_track({"id": None})])
+        return tracks
+
+    release_batches: list[list[str]] = []
+
+    def get_releases(release_ids: list[str]) -> list[Any]:
+        release_batches.append(list(release_ids))
+        return [
+            make_release_raw(release_id, f"Album {release_id}")
+            for release_id in release_ids
+        ]
+
+    provider, fake = _provider(
+        get_editorial_playlist_ids=playlist_ids,
+        get_playlist_tracks=playlist_tracks,
+        get_releases=get_releases,
+    )
+    albums = await provider.get_album_list("alphabeticalByName", size=500, offset=0)
+
+    assert len(albums) == 120
+    assert [album.id for album in albums] == [
+        f"zvuk:r{index:03d}" for index in range(120)
+    ]
+    assert [len(batch) for batch in release_batches] == [50, 50, 20]
+    assert release_batches[0][0] == "r000"
+    assert release_batches[-1][-1] == "r119"
+    playlist_calls = [call for call in fake.calls if call[0] == "get_playlist_tracks"]
+    assert [call[1] for call in playlist_calls] == [
+        ("ed0",),
+        ("ed1",),
+        ("ed2",),
+    ]
+    assert [call[2] for call in playlist_calls] == [{"limit": 50, "offset": 0}] * 3
+
+    calls_before = len(fake.calls)
+    again = await provider.get_album_list("alphabeticalByName", size=500, offset=0)
+    assert [album.id for album in again] == [album.id for album in albums]
+    assert len(fake.calls) == calls_before
+
+
+async def test_get_album_list_orders_each_list_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    releases = [
+        make_release_raw(
+            "r1", "beta", date="2021-01-01", artists=[make_artist_raw("1", "Zed")]
+        ),
+        make_release_raw(
+            "r2", "Alpha", date="2023-01-01", artists=[make_artist_raw("2", "zed")]
+        ),
+        make_release_raw(
+            "r3", "gamma", date="2020-01-01", artists=[make_artist_raw("3", "alpha")]
+        ),
+        make_release_raw(
+            "r4", "Delta", date="2023-01-01", artists=[make_artist_raw("4", "ALPHA")]
+        ),
+        make_release_raw("r5", "Echo", date="", artists=[]),
+    ]
+    provider, _ = _album_list_provider(releases)
+    expected_years = ["zvuk:r2", "zvuk:r4", "zvuk:r1", "zvuk:r3", "zvuk:r5"]
+
+    for list_type in ("newest", "recent", "byYear"):
+        albums = await provider.get_album_list(list_type, size=10)
+        assert [album.id for album in albums] == expected_years
+
+    by_name = await provider.get_album_list("alphabeticalByName", size=10)
+    assert [album.id for album in by_name] == [
+        "zvuk:r2",
+        "zvuk:r1",
+        "zvuk:r4",
+        "zvuk:r5",
+        "zvuk:r3",
+    ]
+    by_artist = await provider.get_album_list("alphabeticalByArtist", size=10)
+    assert [album.id for album in by_artist] == [
+        "zvuk:r5",
+        "zvuk:r3",
+        "zvuk:r4",
+        "zvuk:r1",
+        "zvuk:r2",
+    ]
+
+    def reverse_shuffle(items: list[Album]) -> None:
+        items.reverse()
+
+    monkeypatch.setattr("random.shuffle", reverse_shuffle)
+    shuffled = await provider.get_album_list("random", size=10)
+    assert [album.id for album in shuffled] == [
+        "zvuk:r5",
+        "zvuk:r4",
+        "zvuk:r3",
+        "zvuk:r2",
+        "zvuk:r1",
+    ]
+    assert sorted(album.id for album in shuffled) == sorted(
+        album.id for album in by_name
+    )
+    after = await provider.get_album_list("newest", size=10)
+    assert [album.id for album in after] == expected_years
+
+
+async def test_get_album_list_slices_and_handles_unknown_types() -> None:
+    releases = [make_release_raw(f"r{index}", f"Album {index}") for index in range(5)]
+    provider, _ = _album_list_provider(releases)
+
+    page = await provider.get_album_list("alphabeticalByName", size=2, offset=1)
+    assert [album.id for album in page] == ["zvuk:r1", "zvuk:r2"]
+    assert await provider.get_album_list("alphabeticalByName", size=0) == []
+    all_albums = await provider.get_album_list("alphabeticalByName", size=500)
+    assert len(all_albums) == 5
+    assert await provider.get_album_list("alphabeticalByName", offset=10) == []
+
+    for list_type in ("starred", "byGenre", "recentlyPlayed", "unknown"):
+        assert await provider.get_album_list(list_type) == []
+
+
+async def test_get_album_list_skips_failed_playlist_without_memoizing() -> None:
+    state = {"fail": True}
+
+    def playlist_tracks(
+        playlist_id: str, *, limit: int = 50, offset: int = 0
+    ) -> list[Any]:
+        if playlist_id == "ed1":
+            if state["fail"]:
+                raise GraphQLError("broken playlist")
+            return [_pool_track({"id": "r2"})]
+        return [_pool_track({"id": "r1"})]
+
+    def get_releases(release_ids: list[str]) -> list[Any]:
+        return [
+            make_release_raw(release_id, f"Album {release_id}")
+            for release_id in release_ids
+        ]
+
+    provider, fake = _provider(
+        get_editorial_playlist_ids=["ed1", "ed2"],
+        get_playlist_tracks=playlist_tracks,
+        get_releases=get_releases,
+    )
+    partial = await provider.get_album_list("alphabeticalByName", size=10)
+    assert [album.id for album in partial] == ["zvuk:r1"]
+    assert provider._memo_get("editorial:albums") is None
+
+    state["fail"] = False
+    full = await provider.get_album_list("alphabeticalByName", size=10)
+    assert [album.id for album in full] == ["zvuk:r1", "zvuk:r2"]
+    assert provider._memo_get("editorial:albums") is not None
+
+    calls_before = len(fake.calls)
+    cached = await provider.get_album_list("alphabeticalByName", size=10)
+    assert [album.id for album in cached] == ["zvuk:r1", "zvuk:r2"]
+    assert len(fake.calls) == calls_before
+
+
+async def test_get_album_list_skips_failed_release_chunk_without_memoizing() -> None:
+    release_ids = [f"r{index:03d}" for index in range(51)]
+    state = {"fail": True}
+
+    def get_releases(batch: list[str]) -> list[Any]:
+        if state["fail"] and len(batch) == 50:
+            raise NotFoundError("missing chunk")
+        return [
+            make_release_raw(release_id, f"Album {release_id}") for release_id in batch
+        ]
+
+    provider, fake = _provider(
+        get_editorial_playlist_ids=["ed0"],
+        get_playlist_tracks=[_pool_track({"id": rid}) for rid in release_ids],
+        get_releases=get_releases,
+    )
+    partial = await provider.get_album_list("alphabeticalByName", size=500)
+    assert [album.id for album in partial] == ["zvuk:r050"]
+    assert provider._memo_get("editorial:albums") is None
+
+    state["fail"] = False
+    full = await provider.get_album_list("alphabeticalByName", size=500)
+    assert len(full) == 51
+    assert provider._memo_get("editorial:albums") is not None
+
+    calls_before = len(fake.calls)
+    cached = await provider.get_album_list("alphabeticalByName", size=500)
+    assert len(cached) == 51
+    assert len(fake.calls) == calls_before

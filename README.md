@@ -38,6 +38,10 @@ Per ADR-0033, `PLAYLISTS` declares only the read methods (`get_playlists`,
 `PLAYLISTS` plus a provider override; no new capability (such as `WRITE`/
 `DELETE`) is declared.
 
+Album listing (`get_album_list`, used by Subsonic `getAlbumList2`) is a
+provider override rather than a declared capability; it needs no new
+`ProviderFeature`.
+
 ## Real Zvuk API compatibility
 
 - **Authentication**: a manual Zvuk token (`X-Auth-Token`) is configured via
@@ -107,6 +111,16 @@ Per ADR-0033, `PLAYLISTS` declares only the read methods (`get_playlists`,
 - **Playlists**: `get_playlists` combines user playlists and editorial
   playlists (user ids first, then editorial, deduped). A missing source does
   not fail the other one.
+- **Album lists**: Zvuk has no fresh-releases source, so `get_album_list`
+  builds a pool from the editorial playlists: it reads the editorial playlist
+  ids, takes up to 50 tracks per playlist, dedupes `release["id"]` values in
+  encounter order (capped at 120 unique releases) and fetches full releases in
+  batches of 50. The album pool is memoized under `editorial:albums` for 900 s
+  in the bounded cache. `random` shuffles a local copy, `newest`/`recent`/
+  `byYear` sort by release year descending, and `alphabeticalByName`/
+  `alphabeticalByArtist` sort case-insensitively; other list types return
+  `[]`. A failed playlist or release chunk is skipped without memoizing a
+  partial pool.
 - **Playlist mutations**: `create_playlist` accepts optional `song_ids`,
   strips `zvuk:`/`song:`/`track:` prefixes to raw track ids, calls Zvuk
   `create_playlist(name, track_ids=...)` (empty lists and duplicate names are

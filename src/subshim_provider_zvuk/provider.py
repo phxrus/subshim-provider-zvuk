@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 import time
 from types import SimpleNamespace
@@ -47,6 +48,10 @@ _ARTIST_RELEASES_MAX_PAGES = 50
 _LIBRARY_ARTIST_BATCH = 20
 _LIBRARY_RELEASE_BATCH = 50
 _LIBRARY_TRACK_BATCH = 50
+_EDITORIAL_ALBUM_LIMIT = 120
+_EDITORIAL_PLAYLIST_TRACK_LIMIT = 50
+_EDITORIAL_RELEASE_BATCH = 50
+_EDITORIAL_ALBUM_MEMO_KEY = "editorial:albums"
 
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+)(.*)$")
@@ -626,6 +631,93 @@ class ZvukProvider(MusicProvider):
         if raw is None:
             return None
         return self._to_album(raw)
+
+    async def _editorial_albums(self) -> list[Album]:
+        cached = self._memo_get(_EDITORIAL_ALBUM_MEMO_KEY)
+        if isinstance(cached, list):
+            return cached
+        try:
+            raw_playlist_ids = await self._api.get_editorial_playlist_ids()
+        except ZvukAPIError:
+            return []
+        playlist_ids: list[str] = []
+        if isinstance(raw_playlist_ids, (list, tuple)):
+            for item in raw_playlist_ids:
+                playlist_id = self._normalize_id(item)
+                if playlist_id is not None:
+                    playlist_ids.append(playlist_id)
+        release_ids: list[str] = []
+        seen_release_ids: set[str] = set()
+        complete = True
+        for playlist_id in playlist_ids:
+            try:
+                raw_tracks = await self._api.get_playlist_tracks(
+                    playlist_id,
+                    limit=_EDITORIAL_PLAYLIST_TRACK_LIMIT,
+                    offset=0,
+                )
+            except ZvukAPIError:
+                complete = False
+                continue
+            if not isinstance(raw_tracks, (list, tuple)):
+                continue
+            for track in raw_tracks:
+                if len(release_ids) >= _EDITORIAL_ALBUM_LIMIT:
+                    break
+                if track is None:
+                    continue
+                release = getattr(track, "release", None)
+                if not isinstance(release, dict):
+                    continue
+                release_id = self._normalize_id(release.get("id"))
+                if release_id is None or release_id in seen_release_ids:
+                    continue
+                seen_release_ids.add(release_id)
+                release_ids.append(release_id)
+        albums: list[Album] = []
+        seen_album_ids: set[str] = set()
+        for batch in self._batches(release_ids, _EDITORIAL_RELEASE_BATCH):
+            try:
+                raw_releases = await self._api.get_releases(batch)
+            except ZvukAPIError:
+                complete = False
+                continue
+            for raw_release in self._raw_list(raw_releases):
+                album = self._to_album(raw_release)
+                if album.id in seen_album_ids:
+                    continue
+                seen_album_ids.add(album.id)
+                albums.append(album)
+        if complete:
+            self._memo_set(_EDITORIAL_ALBUM_MEMO_KEY, albums)
+        return albums
+
+    async def get_album_list(
+        self, list_type: str, *, size: int = 10, offset: int = 0
+    ) -> list[Album]:
+        """List albums from the memoized editorial playlist release pool."""
+        albums = await self._editorial_albums()
+        if list_type == "random":
+            ordered = list(albums)
+            random.shuffle(ordered)
+        elif list_type in {"newest", "recent", "byYear"}:
+            ordered = sorted(
+                albums,
+                key=lambda album: album.year or 0,
+                reverse=True,
+            )
+        elif list_type == "alphabeticalByName":
+            ordered = sorted(albums, key=lambda album: album.title.casefold())
+        elif list_type == "alphabeticalByArtist":
+            ordered = sorted(
+                albums,
+                key=lambda album: (album.artist or "").casefold(),
+            )
+        else:
+            return []
+        safe_offset = max(offset, 0)
+        safe_size = max(size, 0)
+        return ordered[safe_offset : safe_offset + safe_size]
 
     @staticmethod
     def _raw_list(value: Any) -> list[Any]:
