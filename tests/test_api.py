@@ -217,7 +217,7 @@ def test_rate_limit_retry_after_fallback_and_cap() -> None:
     assert api._cooldown_seconds(-1) == 0
 
 
-async def test_cover_fetches_with_token_and_without_root_referer() -> None:
+async def test_cover_fetches_without_token_or_root_referer() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -235,7 +235,7 @@ async def test_cover_fetches_with_token_and_without_root_referer() -> None:
     request = requests[0]
     assert request.url.path == "/static/cover.jpg"
     assert dict(request.url.params) == {"x": "1", "size": "1000x1000"}
-    assert request.headers["X-Auth-Token"] == "secret-token"
+    assert "X-Auth-Token" not in request.headers
     assert request.headers.get("Referer") is None
     assert request.headers["Origin"] == "https://zvuk.com"
     assert request.headers["User-Agent"].startswith("Mozilla/5.0")
@@ -289,7 +289,7 @@ async def test_cover_rejects_empty_and_non_zvuk_urls(
 
 
 async def test_cover_missing_and_404_return_none() -> None:
-    for status in (400, 404):
+    for status in (400, 403, 404):
         http = _http_client(lambda _request, s=status: httpx.Response(s))
         provider = ZvukProvider({"token": "tok"}, http_client=http)
         try:
@@ -298,10 +298,20 @@ async def test_cover_missing_and_404_return_none() -> None:
             await provider.close()
 
 
-async def test_cover_missing_token_is_config_error() -> None:
-    provider = ZvukProvider({})
-    with pytest.raises(ZvukConfigError, match="SUBSHIM_ZVUK_TOKEN"):
-        await provider.get_cover("zvuk:cover:/a.jpg")
+async def test_cover_works_without_token_configured() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=b"image")
+
+    http = _http_client(handler)
+    provider = ZvukProvider({}, http_client=http)
+    try:
+        assert await provider.get_cover("zvuk:cover:/a.jpg") == b"image"
+    finally:
+        await provider.close()
+    assert "X-Auth-Token" not in requests[0].headers
 
 
 async def test_cover_418_and_429_mapping() -> None:

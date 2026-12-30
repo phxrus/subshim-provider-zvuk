@@ -344,6 +344,10 @@ class ZvukAPI:
         client = await self._get_client()
         return await self._guarded(client.get_user_playlists())
 
+    async def get_editorial_playlist_ids(self) -> Any:
+        client = await self._get_client()
+        return await self._guarded(client.get_editorial_playlist_ids())
+
     async def get_playlists(self, raw_ids: list[str]) -> Any:
         client = await self._get_client()
         return await self._guarded(client.get_playlists(raw_ids))
@@ -397,8 +401,8 @@ class ZvukAPI:
 
     async def fetch_cover(self, url: str) -> bytes | None:
         await self._wait_for_cooldown()
-        # Covers reject the root Referer with 403; omit it (or use request URL).
-        headers = self._media_headers(include_token=True)
+        # Covers reject the root Referer and X-Auth-Token with 403; omit both.
+        headers = self._media_headers(include_token=False)
         http = await self._get_http()
         try:
             response = await http.get(url, headers=headers, follow_redirects=True)
@@ -406,7 +410,7 @@ class ZvukAPI:
             raise ZvukUnavailableError("Zvuk cover request timed out") from exc
         except httpx.HTTPError as exc:
             raise ZvukUnavailableError("Zvuk cover request failed") from exc
-        if response.status_code in (400, 404):
+        if response.status_code in (400, 403, 404):
             return None
         if response.status_code != 200:
             self._raise_for_media_status(

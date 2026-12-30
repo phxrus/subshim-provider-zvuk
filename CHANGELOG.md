@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
+- Cover fetches no longer send `X-Auth-Token` (the cover CDN returns HTTP 403 with it); cover HTTP 403 now maps to `None`.
+- `get_playlists` now includes editorial playlists (user playlists first, then editorial, deduped) in addition to user playlists.
 - Reduced declared capabilities to `SEARCH`, `GET_TRACK`, `GET_ALBUM`, `GET_ARTIST`, `STREAM`, `COVER_ART`, `LYRICS`, `PLAYLISTS`; removed out-of-MVP `search_page`, library artist listing and starred/unstar code and tests.
 - Cover fetches no longer send the root `Referer` (which returns HTTP 403); stream fetches keep the verified CDN headers.
 - Added `SUBSHIM_ZVUK_QUALITY` environment fallback for the default stream quality.

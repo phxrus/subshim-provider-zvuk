@@ -352,6 +352,7 @@ async def test_get_playlists_maps_metadata_and_dedupes_ids() -> None:
             SimpleNamespace(id="31"),
             SimpleNamespace(id="30"),
         ],
+        get_editorial_playlist_ids=[],
         get_playlists=raw_playlists,
     )
     playlists = await provider.get_playlists()
@@ -370,14 +371,78 @@ async def test_get_playlists_maps_metadata_and_dedupes_ids() -> None:
     assert first.cover_url == "zvuk:cover:/static/playlist.jpg"
     assert first.entries == []
     assert fake.calls[1] == ("get_user_playlists", (), {})
-    assert fake.calls[2] == ("get_playlists", (["30", "31"],), {})
+    assert fake.calls[2] == ("get_editorial_playlist_ids", (), {})
+    assert fake.calls[3] == ("get_playlists", (["30", "31"],), {})
     assert playlists[1].cover_url is None
 
-    empty, fake_empty = _provider(get_user_playlists=[])
+    empty, fake_empty = _provider(
+        get_user_playlists=[],
+        get_editorial_playlist_ids=[],
+    )
     assert await empty.get_playlists() == []
     assert fake_empty.call_names().count("get_playlists") == 0
-    missing, _ = _provider(get_user_playlists=NotFoundError("missing"))
+    missing, _ = _provider(
+        get_user_playlists=NotFoundError("missing"),
+        get_editorial_playlist_ids=[],
+    )
     assert await missing.get_playlists() == []
+
+
+async def test_get_playlists_merges_user_then_editorial_with_dedupe() -> None:
+    raw_playlists = [
+        make_playlist_raw("30", "User"),
+        make_playlist_raw("40", "Editorial"),
+        make_playlist_raw("41", "Editorial Two"),
+    ]
+    provider, fake = _provider(
+        get_user_playlists=[SimpleNamespace(id="30")],
+        get_editorial_playlist_ids=["40", "30", "41", "40"],
+        get_playlists=raw_playlists,
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:30", "zvuk:40", "zvuk:41"]
+    assert fake.calls[3] == ("get_playlists", (["30", "40", "41"],), {})
+
+
+async def test_get_playlists_only_editorial() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[],
+        get_editorial_playlist_ids=["40"],
+        get_playlists=[make_playlist_raw("40", "Editorial")],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:40"]
+    assert fake.calls[3] == ("get_playlists", (["40"],), {})
+
+
+async def test_get_playlists_only_user() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[SimpleNamespace(id="30")],
+        get_editorial_playlist_ids=[],
+        get_playlists=[make_playlist_raw("30", "User")],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:30"]
+    assert fake.calls[3] == ("get_playlists", (["30"],), {})
+
+
+async def test_get_playlists_tolerates_editorial_source_failure() -> None:
+    provider, fake = _provider(
+        get_user_playlists=[SimpleNamespace(id="30")],
+        get_editorial_playlist_ids=NotFoundError("missing"),
+        get_playlists=[make_playlist_raw("30", "User")],
+    )
+    playlists = await provider.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:30"]
+    assert fake.calls[3] == ("get_playlists", (["30"],), {})
+
+    only_editorial, _ = _provider(
+        get_user_playlists=NotFoundError("missing"),
+        get_editorial_playlist_ids=["40"],
+        get_playlists=[make_playlist_raw("40", "Editorial")],
+    )
+    playlists = await only_editorial.get_playlists()
+    assert [item.id for item in playlists] == ["zvuk:40"]
 
 
 async def test_get_playlist_hydrates_tracks_with_paging() -> None:

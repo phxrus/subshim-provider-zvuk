@@ -575,21 +575,31 @@ class ZvukProvider(MusicProvider):
     # --- playlists -------------------------------------------------------
 
     async def get_playlists(self) -> list[Playlist]:
-        try:
-            items = await self._api.get_user_playlists()
-        except ZvukNotFoundError:
-            return []
         ids: list[str] = []
         seen: set[str] = set()
-        if isinstance(items, (list, tuple)):
-            for item in items:
-                item_id = getattr(item, "id", None)
+
+        def _add_ids(raw_items: Any) -> None:
+            if not isinstance(raw_items, (list, tuple)):
+                return
+            for item in raw_items:
+                item_id = item if isinstance(item, str) else getattr(item, "id", None)
                 if item_id is None:
                     continue
                 key = str(item_id)
                 if key and key not in seen:
                     seen.add(key)
                     ids.append(key)
+
+        try:
+            items = await self._api.get_user_playlists()
+        except ZvukNotFoundError:
+            items = []
+        _add_ids(items)
+        try:
+            editorial_ids = await self._api.get_editorial_playlist_ids()
+        except ZvukNotFoundError:
+            editorial_ids = []
+        _add_ids(editorial_ids)
         if not ids:
             return []
         try:

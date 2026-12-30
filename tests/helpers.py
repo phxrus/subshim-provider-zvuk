@@ -87,6 +87,9 @@ class FakeZvukClient:
     async def get_user_playlists(self) -> Any:
         return await self._record("get_user_playlists")
 
+    async def get_editorial_playlist_ids(self) -> Any:
+        return await self._record("get_editorial_playlist_ids")
+
     async def get_playlists(self, playlist_ids: Any) -> Any:
         return await self._record("get_playlists", playlist_ids)
 
