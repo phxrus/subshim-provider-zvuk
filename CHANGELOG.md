@@ -4,6 +4,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Token-gated live smoke script (`scripts/live_smoke.py`) covering plugin
+  load/capabilities, search/`search_page`, track/album/artist lookups, stream
+  opening (first chunk only), cover fetching without a token header, lyrics,
+  playlist list/read, `get_all_artists`, and `get_starred`; read-only by
+  default with an opt-in `--writes`/`SUBSHIM_ZVUK_LIVE_WRITES=1` star/read-back/
+  unstar baseline-restore check, redacted output, request pacing, and 429/418
+  abort handling.
+- `Live smoke` GitHub Actions workflow triggered only by `workflow_dispatch`
+  and nightly `schedule` (never pull requests), using the `SUBSHIM_ZVUK_TOKEN`
+  repository secret and skipping cleanly with exit 0 when the secret is absent;
+  README documents manual runs, the write flag, and the token requirement.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
