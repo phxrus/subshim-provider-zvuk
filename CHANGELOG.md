@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Playlist mutations via the optional provider overrides `create_playlist`,
+  `update_playlist` and `delete_playlist` under the existing `PLAYLISTS`
+  capability (per ADR-0033, no new capability/`WRITE`/`DELETE`):
+  `create_playlist` normalizes track ids, allows empty lists and duplicate
+  names, reads the playlist back and returns the canonical `zvuk:<id>`
+  `Playlist`; `update_playlist` computes a full ordered track replacement from
+  add/remove/index operations and renames via Zvuk's whole-list
+  `update_playlist` mutation (visibility preserved, description/`comment`
+  ignored because Zvuk has no such field); `delete_playlist` deletes the
+  playlist. Missing playlists on update/delete (Zvuk `GraphQLError`
+  `"Playlist not found"`) map to core
+  `SubsonicError(70, "Playlist not found")` so the endpoint returns Subsonic
+  code 70 instead of 500. Live probes verified duplicate names and
+  create/add/update/rename/delete on a dedicated test account with baseline
+  restored.
 - Token-gated live smoke script (`scripts/live_smoke.py`) covering plugin
   load/capabilities, search/`search_page`, track/album/artist lookups, stream
   opening (first chunk only), cover fetching without a token header, lyrics,

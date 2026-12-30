@@ -19,6 +19,7 @@ from subshim.core.models import (
     Track,
 )
 from subshim.core.provider import MusicProvider, ProviderFeature, SearchResult
+from subshim.providers.subsonic.api import SubsonicError
 
 from .api import (
     SearchKind,
@@ -91,6 +92,19 @@ class ZvukProvider(MusicProvider):
         prefix = f"{self.id}:"
         while raw.startswith(prefix):
             raw = raw[len(prefix) :].strip()
+        return raw
+
+    def _raw_song_id(self, value: str) -> str:
+        raw = self._strip_id(value)
+        for prefix in ("song:", "track:"):
+            if raw.startswith(prefix):
+                return raw[len(prefix) :].strip()
+        return raw
+
+    def _raw_playlist_id(self, value: str) -> str:
+        raw = self._strip_id(value)
+        if raw.startswith("playlist:"):
+            return raw[len("playlist:") :].strip()
         return raw
 
     @staticmethod
@@ -1074,7 +1088,9 @@ class ZvukProvider(MusicProvider):
             if raw is not None
         ]
 
-    async def _playlist_tracks(self, raw_id: str) -> list[Any]:
+    async def _playlist_tracks(
+        self, raw_id: str, *, ignore_not_found: bool = True
+    ) -> list[Any]:
         tracks: list[Any] = []
         offset = 0
         for _ in range(_PLAYLIST_MAX_PAGES):
@@ -1083,6 +1099,8 @@ class ZvukProvider(MusicProvider):
                     raw_id, limit=_PLAYLIST_PAGE_SIZE, offset=offset
                 )
             except ZvukNotFoundError:
+                if not ignore_not_found:
+                    raise
                 break
             if not isinstance(page, (list, tuple)):
                 break
@@ -1108,6 +1126,96 @@ class ZvukProvider(MusicProvider):
         raw_tracks = await self._playlist_tracks(raw_id)
         entries = [self._to_track(item) for item in raw_tracks]
         return self._to_playlist(raw, entries=entries)
+
+    async def create_playlist(
+        self, name: str, *, song_ids: list[str] | None = None
+    ) -> Playlist:
+        """Create a Zvuk playlist and return its materialized Playlist."""
+        raw_song_ids = [
+            raw_id for value in (song_ids or []) if (raw_id := self._raw_song_id(value))
+        ]
+        created = await self._api.create_playlist(name, raw_song_ids)
+        created_id = self._normalize_id(created)
+        if not created_id:
+            raise ZvukAPIError("Zvuk API did not return a playlist id")
+        playlist = await self.get_playlist(created_id)
+        if playlist is None:
+            raise ZvukAPIError("Zvuk playlist was not found after create")
+        return playlist
+
+    async def update_playlist(
+        self,
+        playlist_id: str,
+        *,
+        name: str | None = None,
+        comment: str | None = None,
+        song_ids: list[str] | None = None,
+        song_indexes_to_add: list[int] | None = None,
+        remove_song_ids: list[str] | None = None,
+        remove_song_indexes: list[int] | None = None,
+    ) -> None:
+        """Update a playlist through a full-list replacement on Zvuk.
+
+        Zvuk has no targeted add/remove mutation and no description field;
+        ``comment`` is intentionally ignored (not stored).
+        """
+        raw_id = self._raw_playlist_id(playlist_id)
+        if not raw_id:
+            raise SubsonicError(70, "Playlist not found")
+        try:
+            raw_tracks = await self._playlist_tracks(raw_id, ignore_not_found=False)
+        except ZvukNotFoundError as exc:
+            raise SubsonicError(70, "Playlist not found") from exc
+        current = [
+            self._raw_song_id(raw_track_id)
+            for item in raw_tracks
+            if (raw_track_id := self._normalize_id(item))
+        ]
+        remove_indexes = {
+            index for index in (remove_song_indexes or []) if 0 <= index < len(current)
+        }
+        remove_ids = {
+            raw_song_id
+            for value in (remove_song_ids or [])
+            if (raw_song_id := self._raw_song_id(value))
+        }
+        updated = [
+            track_id
+            for index, track_id in enumerate(current)
+            if index not in remove_indexes and track_id not in remove_ids
+        ]
+        additions = [
+            raw_song_id
+            for value in (song_ids or [])
+            if (raw_song_id := self._raw_song_id(value))
+        ]
+        if song_indexes_to_add is None:
+            updated.extend(additions)
+        else:
+            for position, track_id in enumerate(additions):
+                target = (
+                    song_indexes_to_add[position]
+                    if position < len(song_indexes_to_add)
+                    else None
+                )
+                if target is None or target < 0:
+                    updated.append(track_id)
+                else:
+                    updated.insert(min(target, len(updated)), track_id)
+        try:
+            await self._api.update_playlist(raw_id, updated, name=name)
+        except ZvukNotFoundError as exc:
+            raise SubsonicError(70, "Playlist not found") from exc
+
+    async def delete_playlist(self, playlist_id: str) -> None:
+        """Delete a Zvuk playlist."""
+        raw_id = self._raw_playlist_id(playlist_id)
+        if not raw_id:
+            raise SubsonicError(70, "Playlist not found")
+        try:
+            await self._api.delete_playlist(raw_id)
+        except ZvukNotFoundError as exc:
+            raise SubsonicError(70, "Playlist not found") from exc
 
     async def close(self) -> None:
         await self._api.close()

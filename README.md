@@ -10,7 +10,7 @@ installable distribution that registers a `MusicProvider` subclass in the
 The Zvuk implementation searches and resolves tracks, albums and artists,
 supports page-aware search offsets, builds an artist/album/track library
 hierarchy from the user's collection, streams audio, serves cover art, returns
-lyrics, reads playlists and lists/likes favourite tracks using
+lyrics, reads and mutates playlists and lists/likes favourite tracks using
 `zvuk-music[async]==0.6.6`. The package is **not** a scaffold and does not
 raise `NotImplementedError`.
 
@@ -28,13 +28,15 @@ Declared in `ZvukProvider.capabilities`:
 | `stream` | Open a quality-aware audio stream for a track (direct CDN URL with browser headers). |
 | `cover_art` | Fetch cover art bytes for `zvuk:cover:<src>` ids (and expanded cover URLs). |
 | `lyrics` | Get track lyrics: synced LRC lines with start offsets, or plain text fallback. |
-| `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks (read-only). |
+| `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks; optional `create_playlist`/`update_playlist`/`delete_playlist` overrides (see below). |
 | `library_tracks` | Build the artist → albums → tracks hierarchy from the user's Zvuk collection via `get_all_artists`. |
 | `starred` | List liked tracks (`get_starred`) and add/remove likes (`star`/`unstar`) on tracks. |
 
-Playlist writes (`create_playlist`, `update_playlist`, `delete_playlist`, etc.)
-are not declared: this MVP is read/stream focused, and mutating a real Zvuk
-account is deferred to a separately verified change.
+Per ADR-0033, `PLAYLISTS` declares only the read methods (`get_playlists`,
+`get_playlist`). Playlist mutations use the base provider's optional
+`create_playlist`, `update_playlist` and `delete_playlist` overrides, gated on
+`PLAYLISTS` plus a provider override; no new capability (such as `WRITE`/
+`DELETE`) is declared.
 
 ## Real Zvuk API compatibility
 
@@ -95,6 +97,25 @@ account is deferred to a separately verified change.
 - **Playlists**: `get_playlists` combines user playlists and editorial
   playlists (user ids first, then editorial, deduped). A missing source does
   not fail the other one.
+- **Playlist mutations**: `create_playlist` accepts optional `song_ids`,
+  strips `zvuk:`/`song:`/`track:` prefixes to raw track ids, calls Zvuk
+  `create_playlist(name, track_ids=...)` (empty lists and duplicate names are
+  allowed), reads the new playlist back via `get_playlist` and returns the
+  canonical `zvuk:<id>` `Playlist` with entries. `update_playlist` reads the
+  current ordered raw track list first and computes a full replacement list
+  from the add/remove/index operations (track and playlist ids are
+  normalized), then calls Zvuk `update_playlist(id, full_track_ids, name=...)`;
+  Zvuk replaces the whole track list, so removals and inserts are applied
+  locally before the single call. Renaming uses `name`; the playlist
+  visibility is preserved because `is_public` is not passed. Zvuk's update
+  mutation has no description field, so `comment` is intentionally ignored
+  (not stored and does not raise). `delete_playlist` calls Zvuk
+  `delete_playlist`. For update/delete on an unknown playlist Zvuk's
+  `GraphQLError("Playlist not found")` maps to core
+  `SubsonicError(70, "Playlist not found")`, so the Subsonic endpoint returns
+  code 70 instead of 500. Live probes on a dedicated test account verified
+  duplicate playlist names and create/add/update/rename/delete, restoring the
+  baseline afterwards.
 - **Errors**: HTTP 429 (`RateLimitError`) applies a cooldown parsed from
   `Retry-After` (fallback 60 s, capped at 300 s); subsequent calls wait for the
   cooldown. HTTP 418 (`BotDetectedError` / anti-bot challenge) maps to
@@ -201,7 +222,8 @@ venv, and runs the read-only smoke (no write flag is passed).
 
 ## Limitations
 
-- Playlist mutations are not implemented (see above).
+- Zvuk's playlist update mutation does not accept a description/comment, so
+  `update_playlist(..., comment=...)` is ignored rather than persisted.
 - The library is the user's collection and likes, not the Zvuk catalog:
   `get_all_artists` only lists liked artists (plus artists found through liked
   releases and tracks) and their releases, not every artist available in the

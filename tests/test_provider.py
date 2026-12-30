@@ -9,6 +9,7 @@ import httpx
 import pytest
 from subshim.core.models import Album, Artist, Lyrics, Playlist, Quality, Track
 from subshim.core.provider import CAPABILITY_METHOD_MAP, ProviderFeature
+from subshim.providers.subsonic.api import SubsonicError
 from zvuk_music.exceptions import (
     BotDetectedError,
     GraphQLError,
@@ -1171,3 +1172,194 @@ async def test_star_unstar_propagate_errors() -> None:
     rate_limited, _ = _provider(unlike_track=RateLimitError("limited", retry_after=5))
     with pytest.raises(ZvukRateLimitError):
         await rate_limited.unstar("zvuk:100")
+
+
+async def test_create_playlist_empty_reads_back_canonical_playlist() -> None:
+    provider, fake = _provider(
+        create_playlist="77",
+        get_playlist=make_playlist_raw("77", "Fresh", tracks=[], duration=0),
+        get_playlist_tracks=[],
+    )
+
+    playlist = await provider.create_playlist("Fresh")
+
+    assert isinstance(playlist, Playlist)
+    assert playlist.id == "zvuk:77"
+    assert playlist.name == "Fresh"
+    assert playlist.song_count == 0
+    assert playlist.entries == []
+    assert ("create_playlist", ("Fresh",), {"track_ids": []}) in fake.calls
+    assert ("get_playlist", ("77",), {}) in fake.calls
+    assert ("get_playlist_tracks", ("77",), {"limit": 50, "offset": 0}) in fake.calls
+
+
+async def test_create_playlist_normalizes_song_ids_and_returns_entries() -> None:
+    raw_ids = ["100", "101", "102", "103", "104", "105"]
+    raw_tracks = [make_track_raw(track_id) for track_id in raw_ids]
+    provider, fake = _provider(
+        create_playlist="88",
+        get_playlist=make_playlist_raw(
+            "88",
+            "Mix",
+            tracks=[SimpleNamespace(id=track_id) for track_id in raw_ids],
+            duration=1260,
+        ),
+        get_playlist_tracks=raw_tracks,
+    )
+
+    playlist = await provider.create_playlist(
+        "Mix",
+        song_ids=[
+            "zvuk:100",
+            "zvuk:song:101",
+            "zvuk:track:102",
+            "song:103",
+            "track:104",
+            "105",
+        ],
+    )
+
+    assert playlist.id == "zvuk:88"
+    assert [entry.id for entry in playlist.entries] == [
+        f"zvuk:{track_id}" for track_id in raw_ids
+    ]
+    assert ("create_playlist", ("Mix",), {"track_ids": raw_ids}) in fake.calls
+
+
+async def test_create_playlist_allows_duplicate_names() -> None:
+    created_ids = iter(["90", "91"])
+
+    def create(name: str, track_ids: list[str] | None = None) -> str:
+        return next(created_ids)
+
+    def get_playlist(playlist_id: str) -> Any:
+        return make_playlist_raw(playlist_id, "Same Name", tracks=[], duration=0)
+
+    provider, fake = _provider(
+        create_playlist=create,
+        get_playlist=get_playlist,
+        get_playlist_tracks=[],
+    )
+
+    first = await provider.create_playlist("Same Name")
+    second = await provider.create_playlist("Same Name")
+
+    assert first.id == "zvuk:90"
+    assert second.id == "zvuk:91"
+    create_calls = [call for call in fake.calls if call[0] == "create_playlist"]
+    assert [call[1] for call in create_calls] == [
+        ("Same Name",),
+        ("Same Name",),
+    ]
+
+
+async def test_update_playlist_adds_tracks_via_full_replacement() -> None:
+    provider, fake = _provider(
+        get_playlist_tracks=[make_track_raw("1"), make_track_raw("2")],
+        update_playlist=True,
+    )
+
+    await provider.update_playlist("zvuk:30", song_ids=["zvuk:3", "zvuk:track:4"])
+
+    assert (
+        "update_playlist",
+        ("30", ["1", "2", "3", "4"]),
+        {"name": None},
+    ) in fake.calls
+
+
+async def test_update_playlist_removes_by_id_and_index() -> None:
+    provider, fake = _provider(
+        get_playlist_tracks=[make_track_raw(str(i)) for i in (1, 2, 3, 4)],
+        update_playlist=True,
+    )
+
+    await provider.update_playlist(
+        "zvuk:playlist:30",
+        remove_song_ids=["zvuk:track:2"],
+        remove_song_indexes=[3, 0],
+    )
+
+    assert ("update_playlist", ("30", ["3"]), {"name": None}) in fake.calls
+
+
+async def test_update_playlist_non_member_removal_is_noop_full_replacement() -> None:
+    provider, fake = _provider(
+        get_playlist_tracks=[make_track_raw("1"), make_track_raw("2")],
+        update_playlist=True,
+    )
+
+    await provider.update_playlist(
+        "zvuk:30",
+        remove_song_ids=["zvuk:999"],
+        remove_song_indexes=[7],
+    )
+
+    assert ("update_playlist", ("30", ["1", "2"]), {"name": None}) in fake.calls
+
+
+async def test_update_playlist_inserts_at_indexes_and_renames() -> None:
+    provider, fake = _provider(
+        get_playlist_tracks=[make_track_raw(str(i)) for i in (1, 2, 3)],
+        update_playlist=True,
+    )
+
+    await provider.update_playlist(
+        "zvuk:30",
+        name="Renamed",
+        song_ids=["zvuk:4", "zvuk:5"],
+        song_indexes_to_add=[0, 2],
+    )
+
+    assert (
+        "update_playlist",
+        ("30", ["4", "1", "5", "2", "3"]),
+        {"name": "Renamed"},
+    ) in fake.calls
+
+
+async def test_update_playlist_ignores_comment() -> None:
+    provider, fake = _provider(
+        get_playlist_tracks=[make_track_raw("1")],
+        update_playlist=True,
+    )
+
+    await provider.update_playlist("zvuk:30", comment="Never stored")
+
+    update_calls = [call for call in fake.calls if call[0] == "update_playlist"]
+    assert update_calls == [("update_playlist", ("30", ["1"]), {"name": None})]
+
+
+async def test_update_playlist_missing_maps_to_core_not_found() -> None:
+    provider, _ = _provider(
+        get_playlist_tracks=[],
+        update_playlist=GraphQLError("Playlist not found"),
+    )
+
+    with pytest.raises(SubsonicError) as exc_info:
+        await provider.update_playlist("zvuk:404", song_ids=["zvuk:1"])
+
+    assert type(exc_info.value) is SubsonicError
+    assert exc_info.value.code == 70
+    assert exc_info.value.message == "Playlist not found"
+
+
+async def test_delete_playlist_calls_zvuk_and_normalizes_id() -> None:
+    provider, fake = _provider(delete_playlist=True)
+
+    await provider.delete_playlist("zvuk:playlist:30")
+
+    assert ("delete_playlist", ("30",), {}) in fake.calls
+
+
+async def test_delete_playlist_missing_maps_to_core_not_found() -> None:
+    provider, _ = _provider(
+        delete_playlist=GraphQLError("Playlist not found"),
+    )
+
+    with pytest.raises(SubsonicError) as exc_info:
+        await provider.delete_playlist("zvuk:404")
+
+    assert type(exc_info.value) is SubsonicError
+    assert exc_info.value.code == 70
+    assert exc_info.value.message == "Playlist not found"
