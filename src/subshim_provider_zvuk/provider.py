@@ -64,6 +64,7 @@ class ZvukProvider(MusicProvider):
             ProviderFeature.LYRICS,
             ProviderFeature.PLAYLISTS,
             ProviderFeature.LIBRARY_TRACKS,
+            ProviderFeature.STARRED,
         }
     )
 
@@ -973,6 +974,44 @@ class ZvukProvider(MusicProvider):
                 start_ms = (int(minutes) * 60 + int(seconds)) * 1000 + frac_ms
                 lines.append(LyricsLine(text=lyric, start=start_ms))
         return lines
+
+    # --- starred ---------------------------------------------------------
+
+    async def get_starred(self) -> list[Track]:
+        """Return the user's liked (starred) tracks from Zvuk.
+
+        Zvuk keeps favourites in the user's collection. ``get_liked_tracks``
+        returns the complete liked list with only ids, so full track objects
+        are resolved via ``get_tracks`` in batches. Missing/unavailable
+        tracks are skipped.
+        """
+        raw_liked = await self._api.get_liked_tracks()
+        liked_ids: list[str] = []
+        seen: set[str] = set()
+        for item in self._raw_list(raw_liked):
+            raw_id = self._normalize_id(item)
+            if raw_id is None or raw_id in seen:
+                continue
+            seen.add(raw_id)
+            liked_ids.append(raw_id)
+        if not liked_ids:
+            return []
+        raw_tracks = await self._fetch_tracks(liked_ids)
+        return [self._to_track(raw) for raw in raw_tracks]
+
+    async def star(self, track_id: str) -> None:
+        """Add a track to the user's Zvuk favourites (idempotent)."""
+        raw_id = self._strip_id(track_id)
+        if not raw_id:
+            return
+        await self._api.like_track(raw_id)
+
+    async def unstar(self, track_id: str) -> None:
+        """Remove a track from the user's Zvuk favourites (idempotent)."""
+        raw_id = self._strip_id(track_id)
+        if not raw_id:
+            return
+        await self._api.unlike_track(raw_id)
 
     # --- playlists -------------------------------------------------------
 

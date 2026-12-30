@@ -28,6 +28,7 @@ from subshim_provider_zvuk.api import (
     ZvukAPIError,
     ZvukAuthError,
     ZvukConfigError,
+    ZvukNotFoundError,
     ZvukRateLimitError,
     ZvukUnavailableError,
     resolve_quality,
@@ -674,3 +675,40 @@ async def test_library_api_wrappers_forward_arguments() -> None:
             },
         ),
     ]
+
+
+async def test_starred_api_wrappers_forward_arguments() -> None:
+    fake = FakeZvukClient(
+        init=None,
+        get_liked_tracks=[SimpleNamespace(id="100")],
+        like_track=True,
+        unlike_track=False,
+    )
+    api = ZvukAPI("tok", client=fake)
+
+    liked = await api.get_liked_tracks()
+    assert [str(track.id) for track in liked] == ["100"]
+    assert await api.like_track("100") is True
+    assert await api.unlike_track("101") is False
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("get_liked_tracks", (), {}),
+        ("like_track", ("100",), {}),
+        ("unlike_track", ("101",), {}),
+    ]
+
+
+async def test_starred_api_wrappers_translate_errors() -> None:
+    fake = FakeZvukClient(
+        init=None,
+        get_liked_tracks=GraphQLError("liked failed"),
+        like_track=GraphQLError("like failed"),
+        unlike_track=NotFoundError("missing"),
+    )
+    api = ZvukAPI("tok", client=fake)
+
+    with pytest.raises(ZvukAPIError):
+        await api.get_liked_tracks()
+    with pytest.raises(ZvukAPIError):
+        await api.like_track("100")
+    with pytest.raises(ZvukNotFoundError):
+        await api.unlike_track("100")

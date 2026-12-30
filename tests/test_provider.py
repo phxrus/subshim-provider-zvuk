@@ -9,10 +9,17 @@ import httpx
 import pytest
 from subshim.core.models import Album, Artist, Lyrics, Playlist, Quality, Track
 from subshim.core.provider import CAPABILITY_METHOD_MAP, ProviderFeature
-from zvuk_music.exceptions import BotDetectedError, NotFoundError
+from zvuk_music.exceptions import (
+    BotDetectedError,
+    GraphQLError,
+    NotFoundError,
+    RateLimitError,
+)
 
 from subshim_provider_zvuk.api import (
+    ZvukAPIError,
     ZvukConfigError,
+    ZvukRateLimitError,
     ZvukUnavailableError,
 )
 from subshim_provider_zvuk.provider import ZvukProvider
@@ -47,6 +54,7 @@ def test_declared_capabilities_are_implemented() -> None:
             ProviderFeature.LYRICS,
             ProviderFeature.PLAYLISTS,
             ProviderFeature.LIBRARY_TRACKS,
+            ProviderFeature.STARRED,
         }
     )
     assert ZvukProvider.capabilities == expected
@@ -1029,3 +1037,137 @@ async def test_close_closes_http_client() -> None:
     assert not http.is_closed
     await provider.close()
     assert http.is_closed
+
+
+async def test_get_starred_resolves_liked_ids_and_maps_tracks() -> None:
+    tracks = [make_track_raw("100", "Song One"), make_track_raw("101", "Song Two")]
+
+    def get_tracks(track_ids: list[str]) -> list[Any]:
+        assert track_ids == ["100", "101"]
+        return tracks
+
+    provider, fake = _provider(
+        get_liked_tracks=[SimpleNamespace(id="100"), SimpleNamespace(id="101")],
+        get_tracks=get_tracks,
+    )
+    result = await provider.get_starred()
+    assert [track.id for track in result] == ["zvuk:100", "zvuk:101"]
+    assert [track.title for track in result] == ["Song One", "Song Two"]
+    assert all(isinstance(track, Track) for track in result)
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("get_liked_tracks", (), {}),
+        ("get_tracks", (["100", "101"],), {}),
+    ]
+
+
+async def test_get_starred_dedupes_preserves_order_and_skips_missing() -> None:
+    def get_tracks(track_ids: list[str]) -> list[Any]:
+        assert track_ids == ["102", "100", "999"]
+        return [make_track_raw("100", "Second"), make_track_raw("102", "First")]
+
+    provider, _ = _provider(
+        get_liked_tracks=[
+            SimpleNamespace(id="102"),
+            SimpleNamespace(id=100),
+            SimpleNamespace(id="102"),
+            SimpleNamespace(id=""),
+            SimpleNamespace(id=True),
+            None,
+            SimpleNamespace(id="999"),
+        ],
+        get_tracks=get_tracks,
+    )
+    result = await provider.get_starred()
+    assert [track.id for track in result] == ["zvuk:102", "zvuk:100"]
+    assert [track.title for track in result] == ["First", "Second"]
+
+
+async def test_get_starred_batches_liked_ids() -> None:
+    liked = [SimpleNamespace(id=str(i)) for i in range(51)]
+    batches: list[list[str]] = []
+
+    def get_tracks(track_ids: list[str]) -> list[Any]:
+        batches.append(track_ids)
+        return [make_track_raw(track_id) for track_id in track_ids]
+
+    provider, _ = _provider(get_liked_tracks=liked, get_tracks=get_tracks)
+    result = await provider.get_starred()
+    assert len(result) == 51
+    assert batches == [[str(i) for i in range(50)], ["50"]]
+
+
+async def test_get_starred_empty_list_skips_track_fetch() -> None:
+    provider, fake = _provider(get_liked_tracks=[])
+    assert await provider.get_starred() == []
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("get_liked_tracks", (), {})
+    ]
+
+    none_provider, none_fake = _provider(get_liked_tracks=None)
+    assert await none_provider.get_starred() == []
+    assert [call for call in none_fake.calls if call[0] != "init"] == [
+        ("get_liked_tracks", (), {})
+    ]
+
+
+async def test_get_starred_skips_missing_batch_and_propagates_errors() -> None:
+    provider, _ = _provider(
+        get_liked_tracks=[SimpleNamespace(id="100")],
+        get_tracks=NotFoundError("missing"),
+    )
+    assert await provider.get_starred() == []
+
+    unavailable, _ = _provider(get_liked_tracks=BotDetectedError("bot"))
+    with pytest.raises(ZvukUnavailableError, match="418"):
+        await unavailable.get_starred()
+
+    api_error, _ = _provider(
+        get_liked_tracks=[SimpleNamespace(id="100")],
+        get_tracks=GraphQLError("broken"),
+    )
+    with pytest.raises(ZvukAPIError):
+        await api_error.get_starred()
+
+
+async def test_star_calls_like_track_with_raw_id() -> None:
+    provider, fake = _provider(like_track=True)
+    await provider.star("zvuk:100")
+    await provider.star("100")
+    await provider.star("zvuk:zvuk:100")
+    await provider.star("   ")
+    await provider.star("zvuk:")
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("like_track", ("100",), {}),
+        ("like_track", ("100",), {}),
+        ("like_track", ("100",), {}),
+    ]
+
+
+async def test_unstar_calls_unlike_track_with_raw_id() -> None:
+    provider, fake = _provider(unlike_track=True)
+    await provider.unstar("zvuk:100")
+    await provider.unstar("zvuk:")
+    await provider.unstar("")
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("unlike_track", ("100",), {})
+    ]
+
+
+async def test_star_unstar_false_return_is_idempotent_noop() -> None:
+    provider, fake = _provider(like_track=False, unlike_track=False)
+    await provider.star("zvuk:100")
+    await provider.unstar("zvuk:100")
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("like_track", ("100",), {}),
+        ("unlike_track", ("100",), {}),
+    ]
+
+
+async def test_star_unstar_propagate_errors() -> None:
+    api_error, _ = _provider(like_track=GraphQLError("broken"))
+    with pytest.raises(ZvukAPIError):
+        await api_error.star("zvuk:100")
+
+    rate_limited, _ = _provider(unlike_track=RateLimitError("limited", retry_after=5))
+    with pytest.raises(ZvukRateLimitError):
+        await rate_limited.unstar("zvuk:100")
