@@ -11,7 +11,7 @@ subshim_provider_zvuk = ["manifest.json"]
 
 [project]
 name = "subshim-provider-zvuk"
-version = "0.2.0"
+version = "0.3.0"
 description = "Zvuk (SberZvuk) provider for subshim: search, tracks, albums, artists, stream, cover art"
 readme = "README.md"
 requires-python = ">=3.12"
