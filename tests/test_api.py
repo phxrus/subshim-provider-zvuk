@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -22,6 +23,8 @@ from zvuk_music.exceptions import (
 
 import subshim_provider_zvuk.api as api_module
 from subshim_provider_zvuk.api import (
+    SearchKind,
+    ZvukAPI,
     ZvukAPIError,
     ZvukAuthError,
     ZvukConfigError,
@@ -33,6 +36,7 @@ from subshim_provider_zvuk.api import (
 from subshim_provider_zvuk.provider import ZvukProvider
 from tests.helpers import (
     FakeZvukClient,
+    make_raw_search_item,
     make_search,
     make_stream,
     make_track_raw,
@@ -583,3 +587,90 @@ async def test_token_and_signed_stream_url_are_not_logged(
         await provider.close()
     assert secret_token not in caplog.text
     assert signed_url not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("kind", "cursor_variable"),
+    [
+        ("tracks", "trackCursor"),
+        ("artists", "artistsCursor"),
+        ("releases", "releasesCursor"),
+        ("playlists", "playlistsCursor"),
+    ],
+)
+async def test_search_block_sends_variables_declared_by_search_graphql(
+    kind: SearchKind, cursor_variable: str
+) -> None:
+    item = make_raw_search_item(kind, "100", "Item")
+    payload = {
+        "search": {
+            kind: {
+                "page": {"total": 1, "cursor": "next-cursor"},
+                "score": 1.0,
+                "items": [item],
+            }
+        }
+    }
+    fake = FakeZvukClient(init=None, graphql=payload)
+    api = ZvukAPI("tok", client=fake)
+
+    block = await api.search_block("query", kind=kind, limit=7, cursor="page-cursor")
+    assert block is not None
+    assert [str(entry.id) for entry in block.items] == ["100"]
+    assert block.page.cursor == "next-cursor"
+    assert block.page.total == 1
+
+    graphql_call = next(call for call in fake.calls if call[0] == "graphql")
+    _name, args, kwargs = graphql_call
+    assert kwargs == {}
+    assert isinstance(args[0], str) and args[0]
+    assert args[1] == "search"
+    assert args[2] == {
+        "query": "query",
+        "limit": 7,
+        "tracks": kind == "tracks",
+        "artists": kind == "artists",
+        "releases": kind == "releases",
+        "playlists": kind == "playlists",
+        cursor_variable: "page-cursor",
+    }
+
+    await api.search_block("query", kind=kind, limit=7)
+    graphql_calls = [call for call in fake.calls if call[0] == "graphql"]
+    assert len(graphql_calls) == 2
+    assert cursor_variable not in graphql_calls[1][1][2]
+
+
+async def test_library_api_wrappers_forward_arguments() -> None:
+    fake = FakeZvukClient(
+        init=None,
+        get_collection=SimpleNamespace(artists=[], releases=[], tracks=[]),
+        get_tracks=[SimpleNamespace(id="t1")],
+        get_artists=[SimpleNamespace(id="a1")],
+    )
+    api = ZvukAPI("tok", client=fake)
+
+    collection = await api.get_collection()
+    assert collection.artists == []
+    tracks = await api.get_tracks(["t1"])
+    assert [str(track.id) for track in tracks] == ["t1"]
+    plain_artists = await api.get_artists(["a1"])
+    assert [str(artist.id) for artist in plain_artists] == ["a1"]
+    paged_artists = await api.get_artists(
+        ["a1"], with_releases=True, releases_limit=100, releases_offset=100
+    )
+    assert [str(artist.id) for artist in paged_artists] == ["a1"]
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("get_collection", (), {}),
+        ("get_tracks", (["t1"],), {}),
+        ("get_artists", (["a1"],), {"with_releases": True}),
+        (
+            "get_artists",
+            (["a1"],),
+            {
+                "with_releases": True,
+                "releases_limit": 100,
+                "releases_offset": 100,
+            },
+        ),
+    ]

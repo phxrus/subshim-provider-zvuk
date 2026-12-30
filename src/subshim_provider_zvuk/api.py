@@ -13,7 +13,7 @@ import inspect
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import httpx
 from subshim.core.models import Quality, StreamHandle
@@ -31,10 +31,13 @@ from zvuk_music.exceptions import (
     UnauthorizedError,
     ZvukMusicError,
 )
+from zvuk_music.models.search import Search as ZvukSearch
+from zvuk_music.utils.graphql import load_query
 
 __all__ = [
     "ENV_QUALITY",
     "ENV_TOKEN",
+    "SearchKind",
     "ZvukAPI",
     "ZvukAPIError",
     "ZvukAuthError",
@@ -54,6 +57,19 @@ _REQUEST_RATE_LIMIT = 5
 _DEFAULT_RETRY_AFTER_SECONDS = 60
 _MAX_RETRY_AFTER_SECONDS = 300
 _MEDIA_TIMEOUT_SECONDS = 30.0
+
+SearchKind = Literal["tracks", "artists", "releases", "playlists"]
+
+# The bundled search.graphql declares $trackCursor, $artistsCursor,
+# $releasesCursor and $playlistsCursor. zvuk-music 0.6.6 ClientAsync.search
+# sends artistCursor/releaseCursor/playlistCursor instead, so only the track
+# cursor works through the high-level client.
+_SEARCH_CURSOR_VARIABLES: dict[SearchKind, str] = {
+    "tracks": "trackCursor",
+    "artists": "artistsCursor",
+    "releases": "releasesCursor",
+    "playlists": "playlistsCursor",
+}
 
 _BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -312,6 +328,50 @@ class ZvukAPI:
             )
         )
 
+    async def search_block(
+        self,
+        query: str,
+        *,
+        kind: SearchKind,
+        limit: int,
+        cursor: str | None = None,
+    ) -> Any:
+        """Fetch one search kind with the variables declared by search.graphql.
+
+        ``ClientAsync.search`` in zvuk-music 0.6.6 sends ``withTracks``,
+        ``withArtists`` and friends, which do not match the query's
+        ``$tracks``/``$artists``/... variables, and sends misspelled cursor
+        names for everything but tracks. Calling the bundled GraphQL transport
+        directly sends the declared names.
+        """
+        client = await self._get_client()
+        variables: dict[str, Any] = {
+            "query": query,
+            "limit": limit,
+            "tracks": kind == "tracks",
+            "artists": kind == "artists",
+            "releases": kind == "releases",
+            "playlists": kind == "playlists",
+        }
+        if cursor:
+            variables[_SEARCH_CURSOR_VARIABLES[kind]] = cursor
+        result = await self._guarded(
+            client._request.graphql(load_query("search"), "search", variables)
+        )
+        data = result.get("search") if isinstance(result, dict) else None
+        if not isinstance(data, dict):
+            return None
+        parsed = ZvukSearch.de_json(data, client)
+        return getattr(parsed, kind, None) if parsed is not None else None
+
+    async def get_collection(self) -> Any:
+        client = await self._get_client()
+        return await self._guarded(client.get_collection())
+
+    async def get_tracks(self, raw_ids: list[str]) -> Any:
+        client = await self._get_client()
+        return await self._guarded(client.get_tracks(raw_ids))
+
     async def get_track(self, raw_id: str) -> Any:
         client = await self._get_client()
         return await self._guarded(client.get_track(raw_id))
@@ -325,12 +385,20 @@ class ZvukAPI:
         return await self._guarded(client.get_releases(raw_ids))
 
     async def get_artists(
-        self, raw_ids: list[str], *, with_releases: bool = True
+        self,
+        raw_ids: list[str],
+        *,
+        with_releases: bool = True,
+        releases_limit: int | None = None,
+        releases_offset: int | None = None,
     ) -> Any:
         client = await self._get_client()
-        return await self._guarded(
-            client.get_artists(raw_ids, with_releases=with_releases)
-        )
+        options: dict[str, Any] = {"with_releases": with_releases}
+        if releases_limit is not None:
+            options["releases_limit"] = releases_limit
+        if releases_offset is not None:
+            options["releases_offset"] = releases_offset
+        return await self._guarded(client.get_artists(raw_ids, **options))
 
     async def get_stream_urls(self, raw_id: str) -> Any:
         client = await self._get_client()

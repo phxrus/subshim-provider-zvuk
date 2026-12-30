@@ -4,10 +4,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- `SEARCH_OFFSETS` capability with `search_page`: honors track, artist and album counts and offsets, requests the server maximum `limit=100` and slices the first deterministic window locally; deeper offsets follow per-kind cursors with id deduplication and ignore Zvuk's inconsistent `page.total`. Adds `ZvukAPI.search_block`, which works around zvuk-music 0.6.6 sending wrong search variables/cursor names by calling the bundled `search.graphql` through the client's GraphQL transport with the declared variable names (`tracks`/`artists`/`releases`/`playlists` and `trackCursor`/`artistsCursor`/`releasesCursor`/`playlistsCursor`). Raw playlist search paging is supported through `search_block`; core `SearchResult` has no playlist section.
+- `LIBRARY_TRACKS` capability with `get_all_artists`: builds artist → albums → tracks from the user's Zvuk collection (liked artists and their discographies, liked releases, liked tracks), batches `get_releases`/`get_tracks` requests (50 per batch), merges liked tracks into release albums and pages artist releases beyond 100 with `releases_offset` (bounded to 50 pages). Because Zvuk has no catalog artist listing, the library is the user's collection/likes, not the full catalog; the README and provider docstring note this limitation.
+
 ### Changed
 - Cover fetches no longer send `X-Auth-Token` (the cover CDN returns HTTP 403 with it); cover HTTP 403 now maps to `None`.
 - `get_playlists` now includes editorial playlists (user playlists first, then editorial, deduped) in addition to user playlists.
-- Reduced declared capabilities to `SEARCH`, `GET_TRACK`, `GET_ALBUM`, `GET_ARTIST`, `STREAM`, `COVER_ART`, `LYRICS`, `PLAYLISTS`; removed out-of-MVP `search_page`, library artist listing and starred/unstar code and tests.
+- Reduced declared capabilities to `SEARCH`, `GET_TRACK`, `GET_ALBUM`, `GET_ARTIST`, `STREAM`, `COVER_ART`, `LYRICS`, `PLAYLISTS`, plus the newly verified `SEARCH_OFFSETS` and `LIBRARY_TRACKS`; removed out-of-MVP starred/unstar code and tests.
 - Cover fetches no longer send the root `Referer` (which returns HTTP 403); stream fetches keep the verified CDN headers.
 - Added `SUBSHIM_ZVUK_QUALITY` environment fallback for the default stream quality.
 - Added strict mypy configuration.

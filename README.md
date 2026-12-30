@@ -8,9 +8,10 @@ installable distribution that registers a `MusicProvider` subclass in the
 `subshim.providers` entry-point group.
 
 The Zvuk implementation searches and resolves tracks, albums and artists,
-streams audio, serves cover art, returns lyrics and reads playlists using
-`zvuk-music[async]==0.6.6`. The package is **not** a scaffold and does not
-raise `NotImplementedError`.
+supports page-aware search offsets, builds an artist/album/track library
+hierarchy from the user's collection, streams audio, serves cover art, returns
+lyrics and reads playlists using `zvuk-music[async]==0.6.6`. The package is
+**not** a scaffold and does not raise `NotImplementedError`.
 
 ## Implemented features
 
@@ -19,6 +20,7 @@ Declared in `ZvukProvider.capabilities`:
 | Capability | What it does |
 |---|---|
 | `search` | Search Zvuk tracks by query (`search`), plus combined tracks/artists/albums (`search_all`). |
+| `search_offsets` | Page-aware combined search via `search_page` with separate track, artist and album counts and offsets (0.2.0 planned). |
 | `get_track` | Get a single track by Zvuk ID, including artists, release, duration, explicit flag and artwork. |
 | `get_album` | Get an album (release) with its tracks by Zvuk ID. |
 | `get_artist` | Get an artist with releases, album counts and track counts by Zvuk ID. |
@@ -26,6 +28,7 @@ Declared in `ZvukProvider.capabilities`:
 | `cover_art` | Fetch cover art bytes for `zvuk:cover:<src>` ids (and expanded cover URLs). |
 | `lyrics` | Get track lyrics: synced LRC lines with start offsets, or plain text fallback. |
 | `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks (read-only). |
+| `library_tracks` | Build the artist → albums → tracks hierarchy from the user's Zvuk collection via `get_all_artists` (0.2.0 planned). |
 
 Playlist writes (`create_playlist`, `update_playlist`, `delete_playlist`, etc.)
 are not declared: this MVP is read/stream focused, and mutating a real Zvuk
@@ -37,7 +40,31 @@ account is deferred to a separately verified change.
   `token`, `extra.token` or `SUBSHIM_ZVUK_TOKEN`. No OAuth/QR login flow is
   implemented. The token is never logged by the provider.
 - **Search**: `search` returns tracks only; `search_all` returns combined
-  tracks, artists and albums.
+  tracks, artists and albums. `search_page` honors separate track, artist and
+  album counts and offsets. It always requests `limit=100` (the server maximum)
+  and slices the first deterministic result window locally, so nearby pages do
+  not duplicate rows. Offsets beyond that window follow the per-kind
+  `page.cursor` (`trackCursor`, `artistsCursor`, `releasesCursor`,
+  `playlistsCursor`), dedupe by id and cap the walk at 50 pages. Zvuk's
+  `page.total` is inconsistent and ignored; upstream ranking and cursor pages
+  can reorder or drop results, so deep offsets may return fewer items than
+  requested. Core `SearchResult` has no playlist section, so playlists are
+  pageable only through the raw `ZvukAPI.search_block` helper.
+- **zvuk-music 0.6.6 search workaround**: `ClientAsync.search` sends
+  `withTracks`/`withArtists`/... instead of the `$tracks`/`$artists`/...
+  variables declared by the bundled `search.graphql`, and misspells the
+  artist/release/playlist cursor variables. The provider calls the bundled
+  GraphQL transport directly (`ZvukAPI.search_block`) with the declared
+  variable and cursor names, then parses the response with the library's
+  search models.
+- **Library**: Zvuk has no full-catalog artist listing. `get_all_artists`
+  builds artist → albums → tracks from the user's collection and likes:
+  liked artists (with their discographies, paged beyond 100 releases with
+  `releases_offset`), liked releases and liked tracks. Release and track
+  lookups are batched (50 per request), and liked tracks are merged into their
+  release albums. Artists discovered through liked releases or tracks are added
+  to the hierarchy as well. This is the user's collection, not the Zvuk
+  catalog.
 - **Streams**: `open_stream` gets direct stream URLs from `get_stream_urls`.
   Default quality is `high` (MP3 fallback to `mid`); `mid`/`low` select the
   `mid` stream; `lossless`/`flac` first select `flac` and fall back to `high`
@@ -126,11 +153,16 @@ the Zvuk provider as loaded, and runs the same checks on Windows.
 ## Limitations
 
 - Playlist mutations are not implemented (see above).
-- Search offsets (`search_page`), library artist listing and starred/unstar
-  are out of MVP scope and not implemented.
-- Live Zvuk API verification and the first PyPI release are separate follow-up
-  steps; this repository ships mocked unit/conformance tests and CI checks
-  only.
+- Starred/unstar is not implemented.
+- The library is the user's collection and likes, not the Zvuk catalog:
+  `get_all_artists` only lists liked artists (plus artists found through liked
+  releases and tracks) and their releases, not every artist available in the
+  catalog.
+- Search offsets past the first 100 results depend on Zvuk's cursor paging,
+  which can reorder or drop results between pages; the provider dedupes rows
+  and may return fewer items than requested at deep offsets.
+- The first 0.2.0 PyPI release is a separate follow-up step; this repository
+  ships mocked unit/conformance tests and CI checks only.
 - Zvuk access relies on a manually obtained token and browser-like headers;
   account-wide restrictions (subscription, unavailable tracks) surface as
   provider errors/`None` rather than being worked around.
