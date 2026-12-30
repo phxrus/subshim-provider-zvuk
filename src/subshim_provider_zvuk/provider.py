@@ -574,6 +574,28 @@ class ZvukProvider(MusicProvider):
 
     # --- playlists -------------------------------------------------------
 
+    @staticmethod
+    def _normalize_id(value: Any) -> str | None:
+        if value is None or isinstance(value, bool):
+            return None
+        candidate: str
+        if isinstance(value, int):
+            candidate = str(value)
+        elif isinstance(value, str):
+            candidate = value
+        else:
+            raw = getattr(value, "id", None)
+            if raw is None or isinstance(raw, bool):
+                return None
+            if isinstance(raw, int):
+                candidate = str(raw)
+            elif isinstance(raw, str):
+                candidate = raw
+            else:
+                return None
+        key = candidate.strip()
+        return key or None
+
     async def get_playlists(self) -> list[Playlist]:
         ids: list[str] = []
         seen: set[str] = set()
@@ -582,11 +604,8 @@ class ZvukProvider(MusicProvider):
             if not isinstance(raw_items, (list, tuple)):
                 return
             for item in raw_items:
-                item_id = item if isinstance(item, str) else getattr(item, "id", None)
-                if item_id is None:
-                    continue
-                key = str(item_id)
-                if key and key not in seen:
+                key = self._normalize_id(item)
+                if key is not None and key not in seen:
                     seen.add(key)
                     ids.append(key)
 
