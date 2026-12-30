@@ -54,6 +54,16 @@ Per ADR-0033, `PLAYLISTS` declares only the read methods (`get_playlists`,
   can reorder or drop results, so deep offsets may return fewer items than
   requested. Core `SearchResult` has no playlist section, so playlists are
   pageable only through the raw `ZvukAPI.search_block` helper.
+- **Search limit cap**: all search paths clip the request `limit` to Zvuk's
+  server maximum of 100 (`ZVUK_SEARCH_MAX_LIMIT`), so clients that ask for
+  more results (for example `albumCount=500`) still receive results instead of
+  a rejected request; local slicing still honors the requested count.
+- **Track metadata**: `get_track` fills the genre and track number from the
+  track's full release when the track payload lacks them. Zvuk does not return
+  `position`, so the track number is the 1-based index in release track order.
+  Full releases are fetched once per id and memoized for 900 s in a bounded
+  cache; a failed release fetch leaves the fields empty without failing the
+  track lookup.
 - **zvuk-music 0.6.6 search workaround**: `ClientAsync.search` sends
   `withTracks`/`withArtists`/... instead of the `$tracks`/`$artists`/...
   variables declared by the bundled `search.graphql`, and misspells the

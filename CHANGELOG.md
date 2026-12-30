@@ -4,6 +4,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- Search requests are capped at Zvuk's server maximum `limit=100` in every
+  search path (`search`, `search_all`, `search_page`/`search_block` and raw
+  `ZvukAPI.search`/`search_block`). Larger client limits (such as
+  `albumCount=500`) are clipped to 100 instead of failing with a rejected
+  request; `search_page` keeps its local slicing and cursor logic.
+
+### Fixed
+- `get_track` now fills the genre and 1-based release-order track number from
+  the track's full release (memoized under `rel:<id>` with a 900 s TTL and
+  bounded cache size) when the track payload has no genre or track number, so
+  downloads carry ID3 `TCON` and `TRCK`. Release-fetch failures degrade
+  gracefully and leave the missing fields empty.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
