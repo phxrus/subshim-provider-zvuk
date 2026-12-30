@@ -10,9 +10,9 @@ installable distribution that registers a `MusicProvider` subclass in the
 The Zvuk implementation searches and resolves tracks, albums and artists,
 supports page-aware search offsets, builds an artist/album/track library
 hierarchy from the user's collection, streams audio, serves cover art, returns
-lyrics, reads and mutates playlists and lists/likes favourite tracks using
-`zvuk-music[async]==0.6.6`. The package is **not** a scaffold and does not
-raise `NotImplementedError`.
+lyrics, reads and mutates playlists, lists/likes favourite tracks and builds
+similar-songs radio using `zvuk-music[async]==0.6.6`. The package is **not** a
+scaffold and does not raise `NotImplementedError`.
 
 ## Implemented features
 
@@ -31,6 +31,7 @@ Declared in `ZvukProvider.capabilities`:
 | `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks; optional `create_playlist`/`update_playlist`/`delete_playlist` overrides (see below). |
 | `library_tracks` | Build the artist → albums → tracks hierarchy from the user's Zvuk collection via `get_all_artists`. |
 | `starred` | List liked tracks (`get_starred`) and add/remove likes (`star`/`unstar`) on tracks. |
+| `similar_songs` | Get radio tracks for an `artist:`/`album:`/`track:`/`song:` id via Zvuk's two-artist synthesis playlist. |
 
 Per ADR-0033, `PLAYLISTS` declares only the read methods (`get_playlists`,
 `get_playlist`). Playlist mutations use the base provider's optional
@@ -121,6 +122,28 @@ provider override rather than a declared capability; it needs no new
   `alphabeticalByArtist` sort case-insensitively; other list types return
   `[]`. A failed playlist or release chunk is skipped without memoizing a
   partial pool.
+- **Similar songs / radio**: `get_similar_songs(item_id, *, count=50)` accepts
+  `artist:<id>`, `album:<id>`, `track:<id>` and `song:<id>` external ids (an
+  optional leading `zvuk:` is stripped; `song:` is an alias for `track:`).
+  The second artist is resolved from the seed artist's `related_artists`
+  (first different id), or else from searching the artist name and taking the
+  first different artist (search limit 10). A synthesis playlist is requested
+  with `synthesis_playlist_build(first, second)`; the underlying GraphQL
+  operation (`synthesisPlaylistBuild`) is a read-only `query`, so the playlist
+  is ephemeral and is never persisted as a user-visible playlist — the
+  provider makes no `delete_playlist` cleanup call. Tracks are read with
+  `get_playlist_tracks(id, limit=min(50, count), offset=0)`, converted
+  directly without per-track lookups, deduped and capped at `count`.
+  `artist:` returns the synthesis tracks; `album:` returns the album's own
+  tracks first and tops up with synthesis tracks (or returns only the own
+  tracks when no second artist or lookup fails); `track:`/`song:` resolves the
+  track, follows the album path with the seed excluded and falls back to the
+  artist path if the album yields nothing. The second-artist lookup and
+  synthesis tracks are memoized for 900 s in the bounded cache
+  (`similar-artist:<id>` and `synthesis:<first>:<second>`; a later call with a
+  larger `count` refetches the synthesis playlist). `count <= 0`, malformed
+  ids and unknown kind prefixes return `[]` without API calls; upstream errors
+  degrade gracefully instead of raising.
 - **Playlist mutations**: `create_playlist` accepts optional `song_ids`,
   strips `zvuk:`/`song:`/`track:` prefixes to raw track ids, calls Zvuk
   `create_playlist(name, track_ids=...)` (empty lists and duplicate names are
@@ -261,7 +284,11 @@ venv, and runs the read-only smoke (no write flag is passed).
 - Zvuk access relies on a manually obtained token and browser-like headers;
   account-wide restrictions (subscription, unavailable tracks) surface as
   provider errors/`None` rather than being worked around.
-- Similar-songs / radio endpoints are not implemented.
+- Similar-songs radio uses Zvuk's two-artist synthesis playlist rather than a
+  per-track similarity model: results are an artist pair (related artist or
+  search fallback), so an artist with no second artist yields `[]` and an
+  album with no second artist yields only its own tracks. Synthesis playlists
+  are ephemeral and are reused only inside the provider's memo cache.
 
 ## License
 

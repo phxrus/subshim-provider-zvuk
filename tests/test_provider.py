@@ -56,6 +56,7 @@ def test_declared_capabilities_are_implemented() -> None:
             ProviderFeature.PLAYLISTS,
             ProviderFeature.LIBRARY_TRACKS,
             ProviderFeature.STARRED,
+            ProviderFeature.SIMILAR_SONGS,
         }
     )
     assert ZvukProvider.capabilities == expected
@@ -1674,3 +1675,578 @@ async def test_get_album_list_skips_failed_release_chunk_without_memoizing() -> 
     cached = await provider.get_album_list("alphabeticalByName", size=500)
     assert len(cached) == 51
     assert len(fake.calls) == calls_before
+
+
+def _similar_track(
+    track_id: str,
+    title: str = "",
+    *,
+    artist_id: str = "20",
+    artist_name: str = "Artist One",
+    release_id: str = "10",
+    release_title: str = "Album One",
+) -> Any:
+    artist = make_artist_raw(artist_id, artist_name)
+    release = make_release_raw(release_id, release_title, artists=[artist])
+    return make_track_raw(
+        track_id,
+        title or f"Song {track_id}",
+        artists=[artist],
+        release=release,
+    )
+
+
+def _seed_track(
+    track_id: str = "100",
+    *,
+    release_id: str | None = "10",
+    artist_id: str = "20",
+    artist_name: str = "Artist One",
+) -> Any:
+    artist = make_artist_raw(artist_id, artist_name)
+    release = (
+        make_release_raw(release_id, "Seed Album", artists=[artist])
+        if release_id is not None
+        else None
+    )
+    return SimpleNamespace(
+        id=track_id,
+        title="Seed Track",
+        duration=200,
+        explicit=False,
+        artists=[artist],
+        release=release,
+        position=1,
+        genres=[SimpleNamespace(name="Rock")],
+        has_flac=True,
+    )
+
+
+async def test_similar_songs_artist_uses_related_artist_and_synthesis() -> None:
+    artist_one = make_artist_raw(
+        "20",
+        "Artist One",
+        related_artists=[
+            make_artist_raw("20", "Artist One"),
+            make_artist_raw("21", "Artist Two"),
+        ],
+    )
+    provider, fake = _provider(
+        get_artists=[artist_one],
+        synthesis_playlist_build=SimpleNamespace(id="syn-1"),
+        get_playlist_tracks=[
+            _similar_track("200", "Model Track"),
+            _similar_track("200", "Duplicate"),
+            {
+                "id": "201",
+                "title": "Dict Track",
+                "duration": 180,
+                "explicit": False,
+                "artists": [{"id": "21", "title": "Artist Two"}],
+                "release": {
+                    "id": "r20",
+                    "title": "Dict Album",
+                    "date": "2021-02-03",
+                    "image": {"src": "/static/dict.jpg"},
+                    "artists": [{"id": "21", "title": "Artist Two"}],
+                },
+            },
+            {"id": "", "title": "No Id"},
+            {
+                "id": "202",
+                "title": "   ",
+                "artists": [{"id": "20", "title": "Artist One"}],
+            },
+            _similar_track("203", "Last"),
+        ],
+    )
+
+    tracks = await provider.get_similar_songs("artist:20", count=3)
+
+    assert [track.id for track in tracks] == [
+        "zvuk:200",
+        "zvuk:201",
+        "zvuk:203",
+    ]
+    assert all(track.provider == "zvuk" for track in tracks)
+    assert tracks[0].title == "Model Track"
+    assert tracks[0].artist == "Artist One"
+    assert tracks[0].artist_id == "zvuk:20"
+    assert tracks[0].album == "Album One"
+    assert tracks[0].album_id == "zvuk:10"
+    dict_track = tracks[1]
+    assert dict_track.title == "Dict Track"
+    assert dict_track.artist == "Artist Two"
+    assert dict_track.artist_id == "zvuk:21"
+    assert dict_track.album == "Dict Album"
+    assert dict_track.album_id == "zvuk:r20"
+    assert dict_track.year == 2021
+    assert dict_track.cover_url == "zvuk:cover:/static/dict.jpg"
+
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        (
+            "get_artists",
+            (["20"],),
+            {"with_releases": True, "with_related_artists": True},
+        ),
+        ("synthesis_playlist_build", ("20", "21"), {}),
+        ("get_playlist_tracks", ("syn-1",), {"limit": 3, "offset": 0}),
+    ]
+
+
+async def test_similar_songs_artist_falls_back_to_artist_search() -> None:
+    provider, fake = _provider(
+        get_artists=[
+            make_artist_raw(
+                "20",
+                "Artist One",
+                related_artists=[make_artist_raw("20", "Artist One")],
+            )
+        ],
+        search=make_search(
+            artists=[
+                make_artist_raw("20", "Artist One"),
+                make_artist_raw("22", "Artist Two"),
+            ]
+        ),
+        synthesis_playlist_build=SimpleNamespace(id="syn-2"),
+        get_playlist_tracks=[_similar_track("300", artist_id="22")],
+    )
+
+    tracks = await provider.get_similar_songs("artist:20", count=5)
+
+    assert [track.id for track in tracks] == ["zvuk:300"]
+    calls = [call for call in fake.calls if call[0] != "init"]
+    assert [call[0] for call in calls] == [
+        "get_artists",
+        "search",
+        "synthesis_playlist_build",
+        "get_playlist_tracks",
+    ]
+    assert calls[1][1] == ("Artist One",)
+    assert calls[1][2]["limit"] == 10
+    assert calls[1][2]["tracks"] is False
+    assert calls[1][2]["artists"] is True
+    assert calls[1][2]["releases"] is False
+    assert calls[2][1] == ("20", "22")
+    assert calls[3][1] == ("syn-2",)
+    assert calls[3][2] == {"limit": 5, "offset": 0}
+
+
+async def test_similar_songs_artist_without_second_artist_returns_empty() -> None:
+    provider, fake = _provider(
+        get_artists=[make_artist_raw("20", "Artist One")],
+        search=make_search(artists=[]),
+    )
+
+    assert await provider.get_similar_songs("artist:20") == []
+    calls_after_first = len(fake.calls)
+    assert await provider.get_similar_songs("artist:20") == []
+    assert len(fake.calls) == calls_after_first
+    assert [call[0] for call in fake.calls if call[0] != "init"] == [
+        "get_artists",
+        "search",
+    ]
+
+
+async def test_similar_songs_artist_missing_info_returns_empty() -> None:
+    provider, fake = _provider(get_artists=[])
+
+    assert await provider.get_similar_songs("artist:20") == []
+    assert [call[0] for call in fake.calls if call[0] != "init"] == ["get_artists"]
+
+
+async def test_similar_songs_artist_lookup_errors_degrade_to_empty() -> None:
+    provider, fake = _provider(
+        get_artists=GraphQLError("artists failed"),
+        search=make_search(artists=[make_artist_raw("21", "Artist Two")]),
+        synthesis_playlist_build=SimpleNamespace(id="syn"),
+        get_playlist_tracks=[],
+    )
+
+    assert await provider.get_similar_songs("artist:20") == []
+    assert [call[0] for call in fake.calls if call[0] != "init"] == ["get_artists"]
+    assert provider._memo_get("similar-artist:20") is None
+
+    search_provider, search_fake = _provider(
+        get_artists=[make_artist_raw("20", "Artist One")],
+        search=GraphQLError("search failed"),
+        synthesis_playlist_build=SimpleNamespace(id="syn"),
+    )
+    assert await search_provider.get_similar_songs("artist:20") == []
+    assert [call[0] for call in search_fake.calls if call[0] != "init"] == [
+        "get_artists",
+        "search",
+    ]
+    assert search_provider._memo_get("similar-artist:20") is None
+
+
+async def test_similar_songs_album_adds_synthesis_top_up_and_caps() -> None:
+    artist_one = make_artist_raw("20", "Artist One")
+    album = make_release_raw(
+        "10",
+        "Seed Album",
+        artists=[artist_one],
+        tracks=[
+            make_simple_track("100", "Own One", artists=[artist_one]),
+            make_simple_track("101", "Own Two", artists=[artist_one]),
+        ],
+    )
+    related = make_artist_raw(
+        "20",
+        "Artist One",
+        related_artists=[make_artist_raw("21", "Artist Two")],
+    )
+    provider, fake = _provider(
+        get_release=album,
+        get_artists=[related],
+        synthesis_playlist_build=SimpleNamespace(id="syn-3"),
+        get_playlist_tracks=[
+            _similar_track("100", "Duplicate Seed"),
+            _similar_track("102", artist_id="21"),
+            _similar_track("103", artist_id="21"),
+            _similar_track("104", artist_id="21"),
+        ],
+    )
+
+    tracks = await provider.get_similar_songs("album:10", count=4)
+
+    assert [track.id for track in tracks] == [
+        "zvuk:100",
+        "zvuk:101",
+        "zvuk:102",
+        "zvuk:103",
+    ]
+    assert tracks[0].album == "Seed Album"
+    assert tracks[1].title == "Own Two"
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        ("get_release", ("10",), {}),
+        (
+            "get_artists",
+            (["20"],),
+            {"with_releases": True, "with_related_artists": True},
+        ),
+        ("synthesis_playlist_build", ("20", "21"), {}),
+        ("get_playlist_tracks", ("syn-3",), {"limit": 4, "offset": 0}),
+    ]
+
+
+async def test_similar_songs_album_short_circuits_when_own_tracks_fill_count() -> None:
+    artist_one = make_artist_raw("20", "Artist One")
+    album = make_release_raw(
+        "10",
+        "Seed Album",
+        artists=[artist_one],
+        tracks=[
+            make_simple_track("100", "Own One", artists=[artist_one]),
+            make_simple_track("101", "Own Two", artists=[artist_one]),
+        ],
+    )
+    provider, fake = _provider(
+        get_release=album,
+        get_artists=[make_artist_raw("20", "Artist One")],
+        synthesis_playlist_build=SimpleNamespace(id="syn"),
+    )
+
+    tracks = await provider.get_similar_songs("album:10", count=2)
+
+    assert [track.id for track in tracks] == ["zvuk:100", "zvuk:101"]
+    assert [call[0] for call in fake.calls if call[0] != "init"] == ["get_release"]
+
+
+async def test_similar_songs_album_returns_own_tracks_without_second_artist() -> None:
+    artist_one = make_artist_raw("20", "Artist One")
+    album = make_release_raw(
+        "10",
+        "Seed Album",
+        artists=[artist_one],
+        tracks=[make_simple_track("100", "Own One", artists=[artist_one])],
+    )
+    provider, fake = _provider(
+        get_release=album,
+        get_artists=[make_artist_raw("20", "Artist One")],
+        search=make_search(artists=[]),
+    )
+
+    tracks = await provider.get_similar_songs("album:10", count=5)
+
+    assert [track.id for track in tracks] == ["zvuk:100"]
+    assert [call[0] for call in fake.calls if call[0] != "init"] == [
+        "get_release",
+        "get_artists",
+        "search",
+    ]
+
+
+async def test_similar_songs_album_survives_artist_lookup_failure() -> None:
+    artist_one = make_artist_raw("20", "Artist One")
+    album = make_release_raw(
+        "10",
+        "Seed Album",
+        artists=[artist_one],
+        tracks=[make_simple_track("100", "Own One", artists=[artist_one])],
+    )
+    provider, fake = _provider(
+        get_release=album,
+        get_artists=GraphQLError("artists failed"),
+    )
+
+    tracks = await provider.get_similar_songs("album:10", count=5)
+
+    assert [track.id for track in tracks] == ["zvuk:100"]
+    assert [call[0] for call in fake.calls if call[0] != "init"] == [
+        "get_release",
+        "get_artists",
+    ]
+
+
+async def test_similar_songs_album_lookup_failure_returns_empty() -> None:
+    provider, fake = _provider(get_release=GraphQLError("release failed"))
+
+    assert await provider.get_similar_songs("album:10") == []
+    assert [call[0] for call in fake.calls if call[0] != "init"] == ["get_release"]
+
+
+async def test_similar_songs_track_uses_album_and_excludes_seed() -> None:
+    artist_one = make_artist_raw("20", "Artist One")
+    album = make_release_raw(
+        "10",
+        "Seed Album",
+        artists=[artist_one],
+        tracks=[
+            make_simple_track("100", "Seed Track", artists=[artist_one]),
+            make_simple_track("101", "Own Neighbor", artists=[artist_one]),
+        ],
+    )
+    provider, fake = _provider(
+        get_track=_seed_track("100"),
+        get_release=album,
+        get_artists=[
+            make_artist_raw(
+                "20",
+                "Artist One",
+                related_artists=[make_artist_raw("21", "Artist Two")],
+            )
+        ],
+        synthesis_playlist_build=SimpleNamespace(id="syn-4"),
+        get_playlist_tracks=[
+            _similar_track("100"),
+            _similar_track("101"),
+            _similar_track("102", artist_id="21"),
+            _similar_track("103", artist_id="21"),
+        ],
+    )
+
+    tracks = await provider.get_similar_songs("track:100", count=3)
+
+    assert [track.id for track in tracks] == [
+        "zvuk:101",
+        "zvuk:102",
+        "zvuk:103",
+    ]
+    assert [call[0] for call in fake.calls if call[0] != "init"] == [
+        "get_track",
+        "get_release",
+        "get_artists",
+        "synthesis_playlist_build",
+        "get_playlist_tracks",
+    ]
+
+
+async def test_similar_songs_song_alias_uses_artist_path_without_album() -> None:
+    provider, fake = _provider(
+        get_track=_seed_track("100", release_id=None),
+        get_artists=[
+            make_artist_raw(
+                "20",
+                "Artist One",
+                related_artists=[make_artist_raw("21", "Artist Two")],
+            )
+        ],
+        synthesis_playlist_build=SimpleNamespace(id="syn-5"),
+        get_playlist_tracks=[_similar_track("200", artist_id="21")],
+    )
+
+    tracks = await provider.get_similar_songs("zvuk:song:100", count=5)
+
+    assert [track.id for track in tracks] == ["zvuk:200"]
+    assert [call[0] for call in fake.calls if call[0] != "init"] == [
+        "get_track",
+        "get_artists",
+        "synthesis_playlist_build",
+        "get_playlist_tracks",
+    ]
+
+
+async def test_similar_songs_track_falls_back_to_artist_when_album_fails() -> None:
+    provider, fake = _provider(
+        get_track=_seed_track("100"),
+        get_release=NotFoundError("missing album"),
+        get_artists=[
+            make_artist_raw(
+                "20",
+                "Artist One",
+                related_artists=[make_artist_raw("21", "Artist Two")],
+            )
+        ],
+        synthesis_playlist_build=SimpleNamespace(id="syn-6"),
+        get_playlist_tracks=[
+            _similar_track("100"),
+            _similar_track("201", artist_id="21"),
+        ],
+    )
+
+    tracks = await provider.get_similar_songs("track:100", count=5)
+
+    assert [track.id for track in tracks] == ["zvuk:201"]
+    assert [call[0] for call in fake.calls if call[0] != "init"] == [
+        "get_track",
+        "get_release",
+        "get_artists",
+        "synthesis_playlist_build",
+        "get_playlist_tracks",
+    ]
+
+
+async def test_similar_songs_track_missing_returns_empty() -> None:
+    provider, fake = _provider(get_track=NotFoundError("missing"))
+
+    assert await provider.get_similar_songs("track:404") == []
+    assert [call[0] for call in fake.calls if call[0] != "init"] == ["get_track"]
+
+    none_provider, none_fake = _provider(get_track=None)
+    assert await none_provider.get_similar_songs("track:404") == []
+    assert [call[0] for call in none_fake.calls if call[0] != "init"] == ["get_track"]
+
+
+@pytest.mark.parametrize(
+    ("item_id", "count"),
+    [
+        ("", 10),
+        ("   ", 10),
+        ("zvuk:", 10),
+        ("nonsense", 10),
+        ("playlist:30", 10),
+        ("track:", 10),
+        ("artist:   ", 10),
+        (":1", 10),
+        ("zvuk:track:", 10),
+        ("artist:20", 0),
+        ("album:10", -1),
+        ("song:100", 0),
+    ],
+)
+async def test_similar_songs_rejects_unknown_ids_and_non_positive_count(
+    item_id: str, count: int
+) -> None:
+    provider, fake = _provider(
+        get_artists=[make_artist_raw("20")],
+        synthesis_playlist_build=SimpleNamespace(id="syn"),
+    )
+
+    assert await provider.get_similar_songs(item_id, count=count) == []
+    assert fake.calls == []
+
+
+async def test_similar_songs_synthesis_failures_degrade() -> None:
+    artist = make_artist_raw(
+        "20",
+        "Artist One",
+        related_artists=[make_artist_raw("21", "Artist Two")],
+    )
+
+    build_fail, build_fake = _provider(
+        get_artists=[artist],
+        synthesis_playlist_build=GraphQLError("build failed"),
+    )
+    assert await build_fail.get_similar_songs("artist:20") == []
+    assert [call[0] for call in build_fake.calls if call[0] != "init"] == [
+        "get_artists",
+        "synthesis_playlist_build",
+    ]
+
+    empty_build, empty_fake = _provider(
+        get_artists=[artist],
+        synthesis_playlist_build=None,
+    )
+    assert await empty_build.get_similar_songs("artist:20") == []
+    assert [call[0] for call in empty_fake.calls if call[0] != "init"] == [
+        "get_artists",
+        "synthesis_playlist_build",
+    ]
+
+    tracks_fail, tracks_fake = _provider(
+        get_artists=[artist],
+        synthesis_playlist_build=SimpleNamespace(id="syn-7", tracks=[]),
+        get_playlist_tracks=GraphQLError("tracks failed"),
+    )
+    assert await tracks_fail.get_similar_songs("artist:20") == []
+    assert tracks_fail._memo_get("synthesis:20:21") is None
+    assert [call[0] for call in tracks_fake.calls if call[0] != "init"] == [
+        "get_artists",
+        "synthesis_playlist_build",
+        "get_playlist_tracks",
+    ]
+
+    inline, inline_fake = _provider(
+        get_artists=[artist],
+        synthesis_playlist_build=SimpleNamespace(
+            id="syn-8",
+            tracks=[_similar_track("220")],
+        ),
+        get_playlist_tracks=NotFoundError("missing playlist"),
+    )
+    inline_tracks = await inline.get_similar_songs("artist:20")
+    assert [track.id for track in inline_tracks] == ["zvuk:220"]
+    assert inline._memo_get("synthesis:20:21") is not None
+    assert [call[0] for call in inline_fake.calls if call[0] != "init"] == [
+        "get_artists",
+        "synthesis_playlist_build",
+        "get_playlist_tracks",
+    ]
+
+
+async def test_similar_songs_memoizes_and_never_deletes_synthesis_playlist() -> None:
+    artist = make_artist_raw(
+        "20",
+        "Artist One",
+        related_artists=[make_artist_raw("21", "Artist Two")],
+    )
+    provider, fake = _provider(
+        get_artists=[artist],
+        synthesis_playlist_build=SimpleNamespace(id="syn-9"),
+        get_playlist_tracks=[
+            _similar_track("200"),
+            _similar_track("201"),
+            _similar_track("202"),
+        ],
+    )
+
+    first = await provider.get_similar_songs("artist:20", count=3)
+
+    assert [track.id for track in first] == ["zvuk:200", "zvuk:201", "zvuk:202"]
+    assert provider._memo_get("similar-artist:20") == "21"
+    cached = provider._memo_get("synthesis:20:21")
+    assert isinstance(cached, tuple)
+    assert cached[0] == 3
+    calls_after_first = len(fake.calls)
+    assert calls_after_first == 4
+
+    second = await provider.get_similar_songs("artist:20", count=2)
+
+    assert [track.id for track in second] == ["zvuk:200", "zvuk:201"]
+    assert len(fake.calls) == calls_after_first
+    assert not any(
+        call[0] in {"create_playlist", "update_playlist", "delete_playlist"}
+        for call in fake.calls
+    )
+
+    third = await provider.get_similar_songs("artist:20", count=4)
+
+    assert [track.id for track in third] == ["zvuk:200", "zvuk:201", "zvuk:202"]
+    new_calls = fake.calls[calls_after_first:]
+    assert [call[0] for call in new_calls] == [
+        "synthesis_playlist_build",
+        "get_playlist_tracks",
+    ]
+    assert new_calls[1][2] == {"limit": 4, "offset": 0}

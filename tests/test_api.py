@@ -720,6 +720,33 @@ async def test_starred_api_wrappers_forward_arguments() -> None:
     ]
 
 
+async def test_similar_songs_api_wrappers_forward_arguments() -> None:
+    fake = FakeZvukClient(
+        init=None,
+        get_artists=[SimpleNamespace(id="a1")],
+        synthesis_playlist_build=SimpleNamespace(id="syn1"),
+        get_playlist_tracks=[],
+    )
+    api = ZvukAPI("tok", client=fake)
+
+    artists = await api.get_artists(["a1"], with_related_artists=True)
+    playlist = await api.synthesis_playlist_build("a1", "a2")
+    tracks = await api.get_playlist_tracks("syn1", limit=5, offset=0)
+
+    assert [str(artist.id) for artist in artists] == ["a1"]
+    assert playlist.id == "syn1"
+    assert tracks == []
+    assert [call for call in fake.calls if call[0] != "init"] == [
+        (
+            "get_artists",
+            (["a1"],),
+            {"with_releases": True, "with_related_artists": True},
+        ),
+        ("synthesis_playlist_build", ("a1", "a2"), {}),
+        ("get_playlist_tracks", ("syn1",), {"limit": 5, "offset": 0}),
+    ]
+
+
 async def test_starred_api_wrappers_translate_errors() -> None:
     fake = FakeZvukClient(
         init=None,

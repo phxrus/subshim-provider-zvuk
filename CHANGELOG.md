@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- `SIMILAR_SONGS` capability with `get_similar_songs(item_id, *, count=50)`:
+  `artist:`/`album:`/`track:`/`song:` external ids (optionally `zvuk:`
+  prefixed) return radio tracks via Zvuk's synthesis playlist built from the
+  seed artist and a second artist resolved from `related_artists`, falling
+  back to the first different artist from a search by artist name. `album:`
+  returns the album's own tracks first, then tops up with synthesis tracks
+  (deduped and capped); `track:`/`song:` resolve the track, follow the album
+  path with the seed excluded and fall back to the artist path when the album
+  yields nothing. Synthesis playlists are ephemeral
+  (`synthesisPlaylistBuild` is a GraphQL `query`, not a persisted user
+  playlist, so no cleanup/delete call is made), read with
+  `get_playlist_tracks(limit=min(50, count), offset=0)`, and memoized under
+  `similar-artist:<id>` / `synthesis:<first>:<second>` for 900 s in the
+  bounded cache. Missing second artists, malformed ids/unknown kinds and
+  upstream failures degrade to empty results or the album's own tracks.
 - `get_album_list` (Subsonic `getAlbumList2`) backed by an editorial playlist
   pool: collects release ids from the editorial playlists (up to 50 tracks per
   playlist, deduped in encounter order, capped at 120), fetches full releases
