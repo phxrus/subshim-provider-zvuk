@@ -4,7 +4,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Added
+- Playlist mutations via the optional provider overrides `create_playlist`,
+  `update_playlist` and `delete_playlist` under the existing `PLAYLISTS`
+  capability (per ADR-0033, no new capability/`WRITE`/`DELETE`):
+  `create_playlist` normalizes track ids, allows empty lists and duplicate
+  names, reads the playlist back and returns the canonical `zvuk:<id>`
+  `Playlist`; `update_playlist` computes a full ordered track replacement from
+  add/remove/index operations and renames via Zvuk's whole-list
+  `update_playlist` mutation (visibility preserved, description/`comment`
+  ignored because Zvuk has no such field); `delete_playlist` deletes the
+  playlist. Missing playlists on update/delete (Zvuk `GraphQLError`
+  `"Playlist not found"`) map to core
+  `SubsonicError(70, "Playlist not found")` so the endpoint returns Subsonic
+  code 70 instead of 500. Live probes verified duplicate names and
+  create/add/update/rename/delete on a dedicated test account with baseline
+  restored.
+- Token-gated live smoke script (`scripts/live_smoke.py`) covering plugin
+  load/capabilities, search/`search_page`, track/album/artist lookups, stream
+  opening (first chunk only), cover fetching without a token header, lyrics,
+  playlist list/read, `get_all_artists`, and `get_starred`; read-only by
+  default with an opt-in `--writes`/`SUBSHIM_ZVUK_LIVE_WRITES=1` star/read-back/
+  unstar baseline-restore check, redacted output, request pacing, and 429/418
+  abort handling.
+- `Live smoke` GitHub Actions workflow triggered only by `workflow_dispatch`
+  and nightly `schedule` (never pull requests), using the `SUBSHIM_ZVUK_TOKEN`
+  repository secret and skipping cleanly with exit 0 when the secret is absent;
+  README documents manual runs, the write flag, and the token requirement.
 - Search count enrichment: `search_all` now fetches full releases for album
   results via `get_releases` (one batch per call), converts them with
   `_to_album` so `track_count` and tracks are populated, falls back to the raw
@@ -62,36 +90,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   bounded cache size) when the track payload has no genre or track number, so
   downloads carry ID3 `TCON` and `TRCK`. Release-fetch failures degrade
   gracefully and leave the missing fields empty.
-
-## [0.3.0] - 2026-12-30
-
-### Added
-- Playlist mutations via the optional provider overrides `create_playlist`,
-  `update_playlist` and `delete_playlist` under the existing `PLAYLISTS`
-  capability (per ADR-0033, no new capability/`WRITE`/`DELETE`):
-  `create_playlist` normalizes track ids, allows empty lists and duplicate
-  names, reads the playlist back and returns the canonical `zvuk:<id>`
-  `Playlist`; `update_playlist` computes a full ordered track replacement from
-  add/remove/index operations and renames via Zvuk's whole-list
-  `update_playlist` mutation (visibility preserved, description/`comment`
-  ignored because Zvuk has no such field); `delete_playlist` deletes the
-  playlist. Missing playlists on update/delete (Zvuk `GraphQLError`
-  `"Playlist not found"`) map to core
-  `SubsonicError(70, "Playlist not found")` so the endpoint returns Subsonic
-  code 70 instead of 500. Live probes verified duplicate names and
-  create/add/update/rename/delete on a dedicated test account with baseline
-  restored.
-- Token-gated live smoke script (`scripts/live_smoke.py`) covering plugin
-  load/capabilities, search/`search_page`, track/album/artist lookups, stream
-  opening (first chunk only), cover fetching without a token header, lyrics,
-  playlist list/read, `get_all_artists`, and `get_starred`; read-only by
-  default with an opt-in `--writes`/`SUBSHIM_ZVUK_LIVE_WRITES=1` star/read-back/
-  unstar baseline-restore check, redacted output, request pacing, and 429/418
-  abort handling.
-- `Live smoke` GitHub Actions workflow triggered only by `workflow_dispatch`
-  and nightly `schedule` (never pull requests), using the `SUBSHIM_ZVUK_TOKEN`
-  repository secret and skipping cleanly with exit 0 when the secret is absent;
-  README documents manual runs, the write flag, and the token requirement.
 
 ## [0.2.0] - 2026-12-30
 
