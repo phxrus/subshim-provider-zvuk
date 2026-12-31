@@ -130,6 +130,22 @@ async def test_search_zero_limit_and_empty_result() -> None:
     assert await provider.search("q") == []
 
 
+async def test_search_blank_query_skips_api() -> None:
+    provider, fake = _provider(search=make_search(tracks=[]))
+    assert await provider.search("") == []
+    assert await provider.search("   ") == []
+    assert fake.calls == []
+
+
+async def test_search_normal_query_still_calls_api() -> None:
+    provider, fake = _provider(
+        search=make_search(tracks=[make_track_raw("101", "Track One")])
+    )
+    tracks = await provider.search("track")
+    assert [track.id for track in tracks] == ["zvuk:101"]
+    assert fake.call_names().count("search") == 1
+
+
 async def test_search_all_maps_three_sections() -> None:
     provider, fake = _provider(
         search=make_search(
@@ -165,6 +181,16 @@ async def test_search_all_zero_counts_skips_api() -> None:
     assert result.tracks == []
     assert result.artists == []
     assert result.albums == []
+    assert fake.calls == []
+
+
+async def test_search_all_blank_query_skips_api() -> None:
+    provider, fake = _provider(search=make_search(tracks=[]))
+    for query in ("", "   "):
+        result = await provider.search_all(query)
+        assert result.tracks == []
+        assert result.artists == []
+        assert result.albums == []
     assert fake.calls == []
 
 

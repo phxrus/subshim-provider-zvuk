@@ -434,7 +434,7 @@ class ZvukProvider(MusicProvider):
     # --- search ----------------------------------------------------------
 
     async def search(self, query: str, *, limit: int = 20) -> list[Track]:
-        if limit <= 0:
+        if limit <= 0 or not query.strip():
             return []
         result = await self._search_block(
             query,
@@ -457,7 +457,9 @@ class ZvukProvider(MusicProvider):
         track_limit = max(limit, 0)
         artists_limit = max(artist_count, 0)
         albums_limit = max(album_count, 0)
-        if track_limit == 0 and artists_limit == 0 and albums_limit == 0:
+        if not query.strip() or (
+            track_limit == 0 and artists_limit == 0 and albums_limit == 0
+        ):
             return SearchResult()
         api_limit = max(track_limit, artists_limit, albums_limit, 1)
         result = await self._search_block(
