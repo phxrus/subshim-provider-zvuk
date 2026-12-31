@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   empty result without calling upstream, mirroring `search_page`; this stops
   the core `_check_upstreams` startup probe from triggering a 400 and
   `upstream_unhealthy` warning for the Zvuk provider (item 385).
+- Cover resolution keeps legacy base64-encoded `zvuk:cover:<base64>` ids
+  working (item 387): when the id is not a raw cover URL it is decoded as
+  standard or URL-safe base64 (padded or unpadded), then validated against
+  the same Zvuk host allowlist and `size=1000x1000` substitution as raw URL
+  ids. Malformed base64, invalid UTF-8, non-URL payloads and non-Zvuk hosts
+  return `None`, while new raw URL ids behave unchanged.
 
 ## [0.3.0] - 2026-12-31
 
