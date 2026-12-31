@@ -5,7 +5,6 @@ from __future__ import annotations
 import random
 import re
 import time
-from types import SimpleNamespace
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
@@ -52,6 +51,7 @@ _EDITORIAL_ALBUM_LIMIT = 120
 _EDITORIAL_PLAYLIST_TRACK_LIMIT = 50
 _EDITORIAL_RELEASE_BATCH = 50
 _EDITORIAL_ALBUM_MEMO_KEY = "editorial:albums"
+_EDITORIAL_ARTISTS_MEMO_KEY = "editorial:artists"
 _SIMILAR_ARTIST_SEARCH_LIMIT = 10
 _SIMILAR_SYNTHESIS_TRACK_LIMIT = 50
 
@@ -479,20 +479,85 @@ class ZvukProvider(MusicProvider):
                     ]
                 ]
             if artists_limit > 0:
-                artists = [
-                    self._to_artist(raw)
-                    for raw in self._items(getattr(result, "artists", None))[
-                        :artists_limit
-                    ]
+                artist_raws = self._items(getattr(result, "artists", None))[
+                    :artists_limit
                 ]
+                artists = await self._enrich_search_artists(artist_raws)
             if albums_limit > 0:
-                albums = [
-                    self._to_album(raw)
-                    for raw in self._items(getattr(result, "releases", None))[
-                        :albums_limit
-                    ]
+                release_raws = self._items(getattr(result, "releases", None))[
+                    :albums_limit
                 ]
+                albums = await self._enrich_search_albums(release_raws)
         return SearchResult(tracks=tracks, artists=artists, albums=albums)
+
+    async def _enrich_search_albums(self, raws: list[Any]) -> list[Album]:
+        if not raws:
+            return []
+        keys = [self._normalize_id(raw) for raw in raws]
+        cached: dict[str, Album] = {}
+        missing: list[str] = []
+        for key in keys:
+            if key is None or key in cached or key in missing:
+                continue
+            hit = self._memo_get(f"album:{key}")
+            if isinstance(hit, Album):
+                cached[key] = hit
+            else:
+                missing.append(key)
+        fetched: dict[str, Album] = {}
+        if missing:
+            try:
+                raw_releases = await self._api.get_releases(missing)
+            except ZvukAPIError:
+                raw_releases = []
+            for raw_release in self._raw_list(raw_releases):
+                key = self._normalize_id(raw_release)
+                if key is None or key in fetched:
+                    continue
+                album = self._to_album(raw_release)
+                fetched[key] = album
+                self._memo_set(f"album:{key}", album)
+        albums: list[Album] = []
+        for raw, key in zip(raws, keys, strict=True):
+            if key is not None and key in fetched:
+                albums.append(fetched[key])
+            elif key is not None and key in cached:
+                albums.append(cached[key])
+            else:
+                albums.append(self._to_album(raw))
+        return albums
+
+    async def _enrich_search_artists(self, raws: list[Any]) -> list[Artist]:
+        if not raws:
+            return []
+        keys = [self._normalize_id(raw) for raw in raws]
+        ids: list[str] = []
+        seen: set[str] = set()
+        for key in keys:
+            if key is not None and key not in seen:
+                seen.add(key)
+                ids.append(key)
+        fetched: dict[str, Artist] = {}
+        if ids:
+            try:
+                raw_artists = await self._api.get_artists(
+                    ids,
+                    with_releases=True,
+                )
+            except ZvukAPIError:
+                raw_artists = []
+            for raw_artist in self._raw_list(raw_artists):
+                key = self._normalize_id(raw_artist)
+                if key is None or key in fetched:
+                    continue
+                fetched[key] = self._to_artist(raw_artist)
+        artists: list[Artist] = []
+        for raw, key in zip(raws, keys, strict=True):
+            if key is not None and key in fetched:
+                artists.append(fetched[key])
+            else:
+                artists.append(self._to_artist(raw))
+        return artists
 
     async def _search_kind_items(
         self,
@@ -980,23 +1045,6 @@ class ZvukProvider(MusicProvider):
             unique.append(item)
         return unique
 
-    def _first_raw_artist(self, raw_artists: Any) -> Any | None:
-        for artist in self._raw_list(raw_artists):
-            if self._normalize_id(artist) is not None:
-                return artist
-        return None
-
-    def _collection_ids(self, raw_collection: Any, field: str) -> list[str]:
-        items = self._raw_list(getattr(raw_collection, field, None))
-        ids: list[str] = []
-        seen: set[str] = set()
-        for item in items:
-            key = self._normalize_id(item)
-            if key is not None and key not in seen:
-                seen.add(key)
-                ids.append(key)
-        return ids
-
     async def _fetch_artists_with_releases(
         self, artist_ids: list[str]
     ) -> list[tuple[Any, list[Any]]]:
@@ -1095,34 +1143,6 @@ class ZvukProvider(MusicProvider):
                     tracks.append(raw_track)
         return tracks
 
-    def _release_with_liked_tracks(
-        self, raw_release: Any, liked_tracks: list[Any]
-    ) -> Any:
-        existing = self._raw_list(getattr(raw_release, "tracks", None))
-        known = {self._normalize_id(track) for track in existing}
-        missing: list[Any] = []
-        for track in liked_tracks:
-            if track is None:
-                continue
-            track_id = self._normalize_id(track)
-            if track_id is not None and track_id in known:
-                continue
-            if track_id is not None:
-                known.add(track_id)
-            missing.append(track)
-        if not missing:
-            return raw_release
-        return SimpleNamespace(
-            id=getattr(raw_release, "id", None),
-            title=getattr(raw_release, "title", None),
-            date=getattr(raw_release, "date", None),
-            image=getattr(raw_release, "image", None),
-            explicit=getattr(raw_release, "explicit", False),
-            artists=getattr(raw_release, "artists", None) or [],
-            genres=getattr(raw_release, "genres", None) or [],
-            tracks=existing + missing,
-        )
-
     async def get_artist(self, artist_id: str) -> Artist | None:
         raw_id = self._strip_id(artist_id)
         if not raw_id:
@@ -1140,145 +1160,52 @@ class ZvukProvider(MusicProvider):
         return self._to_artist(raw, releases_map=full_map, releases=releases)
 
     async def get_all_artists(self) -> list[Artist]:
-        """Build the artist -> albums -> tracks hierarchy from user likes.
-
-        Zvuk has no full-catalog listing. The library is the user's collection:
-        liked artists (with their discographies), liked releases and liked
-        tracks. Releases are fetched in batches and discoveries with more than
-        100 releases use ``releases_offset`` paging.
-        """
-        try:
-            collection = await self._api.get_collection()
-        except ZvukNotFoundError:
-            return []
-        if collection is None:
-            return []
-        liked_artist_ids = self._collection_ids(collection, "artists")
-        liked_release_ids = self._collection_ids(collection, "releases")
-        liked_track_ids = self._collection_ids(collection, "tracks")
-        if not liked_artist_ids and not liked_release_ids and not liked_track_ids:
-            return []
-
-        fetched_artists = await self._fetch_artists_with_releases(liked_artist_ids)
-        raw_artists: dict[str, Any] = {}
+        """Build the artist list from the editorial album pool."""
+        cached = self._memo_get(_EDITORIAL_ARTISTS_MEMO_KEY)
+        if isinstance(cached, list):
+            return cached
+        albums = await self._editorial_albums()
         artist_order: list[str] = []
-        artist_release_ids: dict[str, list[str]] = {}
-        artist_release_seen: dict[str, set[str]] = {}
-        release_summaries: dict[str, Any] = {}
-
-        def ensure_artist(raw_artist: Any) -> str | None:
-            artist_id = self._normalize_id(raw_artist)
-            if artist_id is None:
-                return None
-            if artist_id not in raw_artists:
-                raw_artists[artist_id] = raw_artist
-            if artist_id not in artist_release_ids:
-                artist_release_ids[artist_id] = []
-                artist_release_seen[artist_id] = set()
-            if artist_id not in artist_order:
-                artist_order.append(artist_id)
-            return artist_id
-
-        for raw_artist, summaries in fetched_artists:
-            artist_id = ensure_artist(raw_artist)
-            if artist_id is None:
+        first_album: dict[str, Album] = {}
+        for album in albums:
+            if not album.artist_id:
                 continue
-            for summary in summaries:
-                release_id = self._normalize_id(summary)
-                if release_id is None:
-                    continue
-                if release_id not in release_summaries:
-                    release_summaries[release_id] = summary
-                if release_id not in artist_release_seen[artist_id]:
-                    artist_release_seen[artist_id].add(release_id)
-                    artist_release_ids[artist_id].append(release_id)
-
-        liked_tracks_by_release: dict[str, list[Any]] = {}
-        liked_track_release_order: list[str] = []
-        track_artist_by_release: dict[str, Any] = {}
-        for raw_track in await self._fetch_tracks(liked_track_ids):
-            summary = getattr(raw_track, "release", None)
-            release_id = self._normalize_id(summary)
-            if release_id is None:
+            artist_id = self._strip_id(album.artist_id)
+            if not artist_id or artist_id in first_album:
                 continue
-            if release_id not in release_summaries:
-                release_summaries[release_id] = summary
-            if release_id not in liked_tracks_by_release:
-                liked_tracks_by_release[release_id] = []
-                liked_track_release_order.append(release_id)
-            liked_tracks_by_release[release_id].append(raw_track)
-            if release_id not in track_artist_by_release:
-                track_artist = self._first_raw_artist(
-                    getattr(raw_track, "artists", None)
+            first_album[artist_id] = album
+            artist_order.append(artist_id)
+        fetched_artists: dict[str, Any] = {}
+        if artist_order:
+            try:
+                raw_artists = await self._api.get_artists(
+                    artist_order,
+                    with_releases=True,
                 )
-                if track_artist is not None:
-                    track_artist_by_release[release_id] = track_artist
-
-        release_order: list[str] = []
-        seen_release_ids: set[str] = set()
-        for artist_id in artist_order:
-            for release_id in artist_release_ids.get(artist_id, []):
-                if release_id not in seen_release_ids:
-                    seen_release_ids.add(release_id)
-                    release_order.append(release_id)
-        for release_id in liked_release_ids:
-            if release_id not in seen_release_ids:
-                seen_release_ids.add(release_id)
-                release_order.append(release_id)
-        for release_id in liked_track_release_order:
-            if release_id not in seen_release_ids:
-                seen_release_ids.add(release_id)
-                release_order.append(release_id)
-
-        full_releases = await self._fetch_full_releases(release_order)
-
-        def attach_release(artist_id: str, release_id: str) -> None:
-            if release_id in artist_release_seen[artist_id]:
-                return
-            artist_release_seen[artist_id].add(release_id)
-            artist_release_ids[artist_id].append(release_id)
-
-        for release_id in liked_release_ids:
-            raw_release = full_releases.get(release_id) or release_summaries.get(
-                release_id
-            )
-            raw_artist = self._first_raw_artist(getattr(raw_release, "artists", None))
-            artist_id = ensure_artist(raw_artist) if raw_artist is not None else None
-            if artist_id is not None:
-                attach_release(artist_id, release_id)
-
-        for release_id in liked_track_release_order:
-            raw_artist = track_artist_by_release.get(release_id)
-            if raw_artist is None:
-                raw_release = full_releases.get(release_id) or release_summaries.get(
-                    release_id
-                )
-                raw_artist = self._first_raw_artist(
-                    getattr(raw_release, "artists", None)
-                )
-            artist_id = ensure_artist(raw_artist) if raw_artist is not None else None
-            if artist_id is not None:
-                attach_release(artist_id, release_id)
-
+            except ZvukAPIError:
+                raw_artists = []
+            for raw_artist in self._raw_list(raw_artists):
+                fetched_id = self._normalize_id(raw_artist)
+                if fetched_id is not None and fetched_id not in fetched_artists:
+                    fetched_artists[fetched_id] = raw_artist
         result: list[Artist] = []
         for artist_id in artist_order:
-            raw_artist = raw_artists.get(artist_id)
-            if raw_artist is None:
+            raw_artist = fetched_artists.get(artist_id)
+            if raw_artist is not None:
+                result.append(self._to_artist(raw_artist))
                 continue
-            release_objects: list[Any] = []
-            for release_id in artist_release_ids.get(artist_id, []):
-                raw_release = full_releases.get(release_id) or release_summaries.get(
-                    release_id
+            album = first_album[artist_id]
+            result.append(
+                Artist(
+                    id=f"{self.id}:{artist_id}",
+                    provider=self.id,
+                    name=album.artist or "Unknown Artist",
+                    cover_url=album.cover_url,
+                    artist_image_url=album.cover_url,
+                    album_count=1,
                 )
-                if raw_release is None:
-                    continue
-                liked_tracks = liked_tracks_by_release.get(release_id)
-                if liked_tracks:
-                    raw_release = self._release_with_liked_tracks(
-                        raw_release, liked_tracks
-                    )
-                release_objects.append(raw_release)
-            result.append(self._to_artist(raw_artist, releases=release_objects))
+            )
+        self._memo_set(_EDITORIAL_ARTISTS_MEMO_KEY, result)
         return result
 
     # --- streaming -------------------------------------------------------

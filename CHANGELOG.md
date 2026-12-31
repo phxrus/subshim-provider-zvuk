@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Search count enrichment: `search_all` now fetches full releases for album
+  results via `get_releases` (one batch per call), converts them with
+  `_to_album` so `track_count` and tracks are populated, falls back to the raw
+  search entry when an id is missing or the fetch fails, and memoizes fetched
+  albums under `album:<id>` for 900 s in the bounded cache. Artist results are
+  enriched via `get_artists(ids, with_releases=True)` so `album_count` is
+  populated; they are not memoized under `artist:<id>`. `search_page` is
+  unchanged.
+- `get_all_artists` now builds the artist list from the editorial album pool:
+  groups `_editorial_albums()` by `album.artist_id` in appearance order,
+  fetches those artists with `get_artists(raw_ids, with_releases=True)`,
+  falls back to an `Artist` with `album_count=1` when an artist is missing,
+  and memoizes the result under `editorial:artists` for 900 s in the bounded
+  cache. Uses the existing `get_all_artists` provider hook under
+  `LIBRARY_TRACKS`; no new capability is declared.
 - `SIMILAR_SONGS` capability with `get_similar_songs(item_id, *, count=50)`:
   `artist:`/`album:`/`track:`/`song:` external ids (optionally `zvuk:`
   prefixed) return radio tracks via Zvuk's synthesis playlist built from the
@@ -31,6 +46,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   skipped without memoizing a partial pool. No new capability is declared.
 
 ### Changed
+- `get_all_artists` no longer builds its hierarchy from the user's liked
+  artists/releases/tracks; the collection-based implementation was replaced by
+  the editorial album pool above so clients such as Feishin's `getArtists.view`
+  show artists and albums even when the account has no likes.
 - Search requests are capped at Zvuk's server maximum `limit=100` in every
   search path (`search`, `search_all`, `search_page`/`search_block` and raw
   `ZvukAPI.search`/`search_block`). Larger client limits (such as
