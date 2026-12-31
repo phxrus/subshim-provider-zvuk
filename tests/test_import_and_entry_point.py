@@ -12,7 +12,7 @@ def test_package_imports() -> None:
     """The provider package exposes its version."""
     import subshim_provider_zvuk
 
-    assert subshim_provider_zvuk.__version__ == "0.3.0"
+    assert subshim_provider_zvuk.__version__ == "0.3.1"
 
 
 def test_distribution_version_matches_package() -> None:
