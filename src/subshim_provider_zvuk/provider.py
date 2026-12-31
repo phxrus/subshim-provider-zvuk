@@ -136,6 +136,24 @@ class ZvukProvider(MusicProvider):
             raw = raw[len(prefix) :].strip()
         return raw
 
+    def _strip_kind_id(self, value: str, kind: str) -> str:
+        raw = value.strip()
+        prefixes = (f"{self.id}:", f"{kind}:")
+        changed = True
+        while changed:
+            changed = False
+            for prefix in prefixes:
+                if raw.startswith(prefix):
+                    raw = raw[len(prefix) :].strip()
+                    changed = True
+        return raw
+
+    def _raw_album_id(self, value: str) -> str:
+        return self._strip_kind_id(value, "album")
+
+    def _raw_artist_id(self, value: str) -> str:
+        return self._strip_kind_id(value, "artist")
+
     def _raw_song_id(self, value: str) -> str:
         raw = self._strip_id(value)
         for prefix in ("song:", "track:"):
@@ -181,12 +199,18 @@ class ZvukProvider(MusicProvider):
             names = [v for v in fallback if isinstance(v, str) and v]
         return ", ".join(names)
 
-    def _first_artist_id(self, raw_artists: Any) -> str | None:
+    def _first_raw_artist_id(self, raw_artists: Any) -> str | None:
         if isinstance(raw_artists, (list, tuple)) and raw_artists:
             first = _field(raw_artists[0], "id")
             if first is not None and str(first):
-                return f"{self.id}:{first}"
+                return str(first)
         return None
+
+    def _first_artist_id(self, raw_artists: Any) -> str | None:
+        raw_id = self._first_raw_artist_id(raw_artists)
+        if raw_id is None:
+            return None
+        return f"{self.id}:{raw_id}"
 
     @staticmethod
     def _year(raw: Any) -> int | None:
@@ -242,7 +266,7 @@ class ZvukProvider(MusicProvider):
         explicit_raw = _field(raw, "explicit")
         explicit = explicit_raw if isinstance(explicit_raw, bool) else None
         position = track_number if track_number is not None else _field(raw, "position")
-        artist_id = self._first_artist_id(raw_artists) or self._first_artist_id(
+        artist_id = self._first_raw_artist_id(raw_artists) or self._first_raw_artist_id(
             _field(raw_release, "artists")
         )
         return Track(
@@ -260,9 +284,7 @@ class ZvukProvider(MusicProvider):
             cover_url=self._cover_ref(cover_src),
             artist_id=artist_id,
             album_id=(
-                f"{self.id}:{release_id}"
-                if release_id is not None and str(release_id)
-                else None
+                str(release_id) if release_id is not None and str(release_id) else None
             ),
         )
 
@@ -729,7 +751,7 @@ class ZvukProvider(MusicProvider):
         )
 
     async def get_album(self, album_id: str) -> Album | None:
-        raw_id = self._strip_id(album_id)
+        raw_id = self._raw_album_id(album_id)
         if not raw_id:
             return None
         try:
@@ -879,7 +901,7 @@ class ZvukProvider(MusicProvider):
         merged = self._merge_tracks(own_tracks, [], exclude_raw=exclude_raw, cap=count)
         if album is None or len(merged) >= count:
             return merged
-        artist_raw = self._strip_id(album.artist_id) if album.artist_id else ""
+        artist_raw = self._raw_artist_id(album.artist_id) if album.artist_id else ""
         first = self._normalize_id(artist_raw)
         if first is None:
             return merged
@@ -901,8 +923,8 @@ class ZvukProvider(MusicProvider):
             track = None
         if track is None:
             return []
-        album_raw = self._strip_id(track.album_id) if track.album_id else ""
-        artist_raw = self._strip_id(track.artist_id) if track.artist_id else ""
+        album_raw = self._raw_album_id(track.album_id) if track.album_id else ""
+        artist_raw = self._raw_artist_id(track.artist_id) if track.artist_id else ""
         if album_raw:
             result = await self._similar_for_album(
                 album_raw, count=count, exclude_raw=seed
@@ -1178,7 +1200,7 @@ class ZvukProvider(MusicProvider):
         return tracks
 
     async def get_artist(self, artist_id: str) -> Artist | None:
-        raw_id = self._strip_id(artist_id)
+        raw_id = self._raw_artist_id(artist_id)
         if not raw_id:
             return None
         fetched = await self._fetch_artists_with_releases([raw_id])
@@ -1204,7 +1226,7 @@ class ZvukProvider(MusicProvider):
         for album in albums:
             if not album.artist_id:
                 continue
-            artist_id = self._strip_id(album.artist_id)
+            artist_id = self._raw_artist_id(album.artist_id)
             if not artist_id or artist_id in first_album:
                 continue
             first_album[artist_id] = album
