@@ -195,6 +195,130 @@ async def test_search_all_large_album_count_succeeds_and_caps_limit() -> None:
     assert kwargs["releases"] is True
 
 
+async def test_search_all_enriches_albums_and_artists_and_memoizes_albums() -> None:
+    full_release = make_release_raw(
+        "10",
+        "Album One",
+        tracks=[
+            make_simple_track("101", "Track One"),
+            make_simple_track("102", "Track Two"),
+        ],
+    )
+    full_artist = make_artist_raw(
+        "20",
+        "Artist One",
+        releases=[
+            make_release_raw("10", "Album One"),
+            make_release_raw("11", "Album Two"),
+            make_release_raw("12", "Album Three"),
+        ],
+    )
+    release_calls: list[list[str]] = []
+    artist_calls: list[list[str]] = []
+
+    def get_releases(release_ids: list[str]) -> list[Any]:
+        release_calls.append(list(release_ids))
+        return [full_release] if "10" in release_ids else []
+
+    def get_artists(artist_ids: list[str], *, with_releases: bool = False) -> list[Any]:
+        assert with_releases is True
+        artist_calls.append(list(artist_ids))
+        return [full_artist] if "20" in artist_ids else []
+
+    provider, _ = _provider(
+        search=make_search(
+            tracks=[],
+            artists=[make_artist_raw("20", "Artist One")],
+            releases=[make_release_raw("10", "Album One")],
+        ),
+        get_releases=get_releases,
+        get_artists=get_artists,
+    )
+    result = await provider.search_all("q", limit=0, artist_count=5, album_count=5)
+    assert [album.id for album in result.albums] == ["zvuk:10"]
+    assert result.albums[0].title == "Album One"
+    assert result.albums[0].track_count == 2
+    assert [track.id for track in result.albums[0].tracks] == [
+        "zvuk:101",
+        "zvuk:102",
+    ]
+    assert [artist.id for artist in result.artists] == ["zvuk:20"]
+    assert result.artists[0].album_count == 3
+    assert release_calls == [["10"]]
+    assert artist_calls == [["20"]]
+    assert provider._memo_get("album:10") is not None
+    assert provider._memo_get("artist:20") is None
+
+    second = await provider.search_all("q", limit=0, artist_count=5, album_count=5)
+    assert [album.track_count for album in second.albums] == [2]
+    assert [artist.album_count for artist in second.artists] == [3]
+    assert release_calls == [["10"]]
+    assert artist_calls == [["20"], ["20"]]
+
+
+async def test_search_all_enrichment_falls_back_for_missing_results() -> None:
+    full_release = make_release_raw(
+        "10",
+        "Full Album",
+        tracks=[make_simple_track("101", "Track One")],
+    )
+    full_artist = make_artist_raw(
+        "20",
+        "Full Artist",
+        releases=[
+            make_release_raw("10", "Full Album"),
+            make_release_raw("11", "Second Album"),
+        ],
+    )
+    provider, _ = _provider(
+        search=make_search(
+            tracks=[],
+            artists=[
+                make_artist_raw("20", "Raw Artist"),
+                make_artist_raw("21", "Missing Artist"),
+            ],
+            releases=[
+                make_release_raw("10", "Raw Album"),
+                make_release_raw("11", "Missing Album"),
+            ],
+        ),
+        get_releases=lambda release_ids: [full_release],
+        get_artists=lambda artist_ids, **kwargs: [full_artist],
+    )
+    result = await provider.search_all("q", limit=0, artist_count=5, album_count=5)
+    assert [album.id for album in result.albums] == ["zvuk:10", "zvuk:11"]
+    assert [album.title for album in result.albums] == [
+        "Full Album",
+        "Missing Album",
+    ]
+    assert [album.track_count for album in result.albums] == [1, 0]
+    assert [artist.id for artist in result.artists] == ["zvuk:20", "zvuk:21"]
+    assert [artist.name for artist in result.artists] == [
+        "Full Artist",
+        "Missing Artist",
+    ]
+    assert [artist.album_count for artist in result.artists] == [2, 0]
+
+
+async def test_search_all_enrichment_degrades_to_raw_on_api_failure() -> None:
+    provider, _ = _provider(
+        search=make_search(
+            tracks=[],
+            artists=[make_artist_raw("20", "Artist One")],
+            releases=[make_release_raw("10", "Album One")],
+        ),
+        get_releases=NotFoundError("missing"),
+        get_artists=NotFoundError("missing"),
+    )
+    result = await provider.search_all("q", limit=0, artist_count=5, album_count=5)
+    assert [album.id for album in result.albums] == ["zvuk:10"]
+    assert result.albums[0].title == "Album One"
+    assert result.albums[0].track_count == 0
+    assert [artist.id for artist in result.artists] == ["zvuk:20"]
+    assert result.artists[0].name == "Artist One"
+    assert result.artists[0].album_count == 0
+
+
 async def test_get_track_strips_prefix_and_handles_not_found() -> None:
     provider, fake = _provider(get_track=make_track_raw("100", "Song One"))
     track = await provider.get_track("zvuk:100")
@@ -554,220 +678,132 @@ async def test_search_page_stops_on_repeated_cursor() -> None:
     assert graphql_variables[1].get("trackCursor") == "same"
 
 
-async def test_get_all_artists_builds_collection_hierarchy() -> None:
-    collection = SimpleNamespace(
-        artists=[SimpleNamespace(id="a1")],
-        releases=[SimpleNamespace(id="r3")],
-        tracks=[SimpleNamespace(id="t2"), SimpleNamespace(id="t1")],
+def _artists_provider(
+    releases: list[Any],
+    *,
+    get_artists: Any,
+    playlist_ids: list[str] | None = None,
+) -> tuple[ZvukProvider, FakeZvukClient]:
+    pool_tracks = [
+        SimpleNamespace(release={"id": getattr(release, "id", None)})
+        for release in releases
+    ]
+    return _provider(
+        get_editorial_playlist_ids=playlist_ids or ["ed0"],
+        get_playlist_tracks=pool_tracks,
+        get_releases=releases,
+        get_artists=get_artists,
+    )
+
+
+async def test_get_all_artists_groups_editorial_artists_in_order() -> None:
+    releases = [
+        make_release_raw("r1", "Album One", artists=[make_artist_raw("a1", "One")]),
+        make_release_raw("r2", "Album Two", artists=[make_artist_raw("a2", "Two")]),
+        make_release_raw("r3", "Album Three", artists=[make_artist_raw("a1", "One")]),
+        make_release_raw("r4", "No Artist", artists=[]),
+    ]
+    artist_calls: list[list[str]] = []
+    artist_two = make_artist_raw(
+        "a2",
+        "Two",
+        releases=[make_release_raw("r2", "Album Two")],
     )
     artist_one = make_artist_raw(
         "a1",
-        "Artist One",
-        releases=[SimpleNamespace(id="r1"), SimpleNamespace(id="r2")],
+        "One",
+        releases=[
+            make_release_raw("r1", "Album One"),
+            make_release_raw("r3", "Album Three"),
+        ],
     )
-    artist_two = make_artist_raw("a2", "Artist Two")
-    artist_three = make_artist_raw("a3", "Artist Three")
-    release_summaries = {
-        "r1": make_release_raw("r1", "Album One", artists=[artist_one]),
-        "r2": make_release_raw("r2", "Album Two", artists=[artist_one]),
-        "r3": make_release_raw("r3", "Liked Release", artists=[artist_two]),
-        "r4": make_release_raw("r4", "Track Release", artists=[artist_three]),
-    }
-    full_releases = {
-        "r1": make_release_raw(
-            "r1",
-            "Album One",
-            artists=[artist_one],
-            tracks=[
-                make_simple_track(
-                    "1001",
-                    "Discography Track",
-                    artists=[artist_one],
-                ),
-                make_simple_track(
-                    "t2",
-                    "Liked Track On Existing Release",
-                    artists=[artist_one],
-                ),
-            ],
-        ),
-        "r2": make_release_raw(
-            "r2",
-            "Album Two",
-            artists=[artist_one],
-            tracks=[make_simple_track("1002", "Second Track", artists=[artist_one])],
-        ),
-        "r3": make_release_raw(
-            "r3",
-            "Liked Release",
-            artists=[artist_two],
-            tracks=[
-                make_simple_track("3001", "Liked Release Track", artists=[artist_two])
-            ],
-        ),
-        "r4": make_release_raw(
-            "r4",
-            "Track Release",
-            artists=[artist_three],
-            tracks=[make_simple_track("t1", "Liked Track", artists=[artist_three])],
-        ),
-    }
-    liked_tracks = {
-        "t2": make_simple_track(
-            "t2",
-            "Liked Track On Existing Release",
-            artists=[artist_one],
-            release=release_summaries["r1"],
-        ),
-        "t1": make_simple_track(
-            "t1",
-            "Liked Track",
-            artists=[artist_three],
-            release=release_summaries["r4"],
-        ),
-    }
 
-    def fake_get_artists(
-        artist_ids: list[str],
-        *,
-        with_releases: bool = False,
-        **kwargs: Any,
-    ) -> list[Any]:
-        assert artist_ids == ["a1"]
+    def get_artists(artist_ids: list[str], *, with_releases: bool = False) -> list[Any]:
         assert with_releases is True
-        assert kwargs == {"releases_limit": 100}
-        return [artist_one]
+        artist_calls.append(list(artist_ids))
+        return [artist_two, artist_one]
 
-    def fake_get_tracks(track_ids: list[str]) -> list[Any]:
-        return [liked_tracks[track_id] for track_id in track_ids]
-
-    def fake_get_releases(release_ids: list[str]) -> list[Any]:
-        return [full_releases[release_id] for release_id in release_ids]
-
-    provider, fake = _provider(
-        get_collection=collection,
-        get_artists=fake_get_artists,
-        get_tracks=fake_get_tracks,
-        get_releases=fake_get_releases,
-    )
+    provider, fake = _artists_provider(releases, get_artists=get_artists)
     artists = await provider.get_all_artists()
-    assert [artist.id for artist in artists] == [
-        "zvuk:a1",
-        "zvuk:a2",
-        "zvuk:a3",
-    ]
-    assert [album.id for album in artists[0].albums] == ["zvuk:r1", "zvuk:r2"]
-    assert [track.id for track in artists[0].albums[0].tracks] == [
-        "zvuk:1001",
-        "zvuk:t2",
-    ]
-    assert artists[0].track_count == 3
-    assert [album.id for album in artists[1].albums] == ["zvuk:r3"]
-    assert [track.id for track in artists[1].albums[0].tracks] == ["zvuk:3001"]
-    assert [album.id for album in artists[2].albums] == ["zvuk:r4"]
-    assert [track.id for track in artists[2].albums[0].tracks] == ["zvuk:t1"]
-
+    assert [artist.id for artist in artists] == ["zvuk:a1", "zvuk:a2"]
+    assert [artist.album_count for artist in artists] == [2, 1]
+    assert [album.id for album in artists[0].albums] == ["zvuk:r1", "zvuk:r3"]
+    assert artist_calls == [["a1", "a2"]]
     get_artists_calls = [
         (args, kwargs) for name, args, kwargs in fake.calls if name == "get_artists"
     ]
     assert get_artists_calls == [
-        ((["a1"],), {"with_releases": True, "releases_limit": 100})
+        ((["a1", "a2"],), {"with_releases": True}),
     ]
-    get_tracks_calls = [args for name, args, _ in fake.calls if name == "get_tracks"]
-    assert get_tracks_calls == [(["t2", "t1"],)]
-    get_releases_calls = [
-        args for name, args, _ in fake.calls if name == "get_releases"
-    ]
-    assert get_releases_calls == [(["r1", "r2", "r3", "r4"],)]
 
 
-async def test_get_all_artists_pages_releases_beyond_100_and_batches_tracks() -> None:
-    collection = SimpleNamespace(
-        artists=[SimpleNamespace(id="a1")], releases=[], tracks=[]
+async def test_get_all_artists_falls_back_when_artist_missing_or_api_fails() -> None:
+    releases = [
+        make_release_raw("r1", "Album One", artists=[make_artist_raw("a1", "One")]),
+        make_release_raw("r2", "Album Two", artists=[make_artist_raw("a2", "Two")]),
+    ]
+    artist_one = make_artist_raw(
+        "a1",
+        "One",
+        releases=[make_release_raw("r1", "Album One")],
     )
-    first_summaries = [SimpleNamespace(id=f"r{index:03d}") for index in range(100)]
-    extra_summaries = [SimpleNamespace(id="r100"), SimpleNamespace(id="r101")]
-    full_releases = {
-        summary.id: make_release_raw(summary.id, f"Album {summary.id}")
-        for summary in first_summaries + extra_summaries
-    }
-    get_artists_calls: list[dict[str, Any]] = []
+    provider, _ = _artists_provider(
+        releases,
+        get_artists=lambda artist_ids, **kwargs: [artist_one],
+    )
+    artists = await provider.get_all_artists()
+    assert [artist.id for artist in artists] == ["zvuk:a1", "zvuk:a2"]
+    assert [artist.album_count for artist in artists] == [1, 1]
+    assert artists[1].provider == "zvuk"
+    assert artists[1].name == "Two"
+    assert artists[1].cover_url == "zvuk:cover:/static/album.jpg"
 
-    def fake_get_artists(
-        artist_ids: list[str],
-        *,
-        with_releases: bool = False,
-        **kwargs: Any,
-    ) -> list[Any]:
-        assert artist_ids == ["a1"]
-        assert with_releases is True
-        get_artists_calls.append({"ids": artist_ids, **kwargs})
-        offset = kwargs.get("releases_offset", 0)
-        summaries = first_summaries if offset == 0 else extra_summaries
-        return [make_artist_raw("a1", "Prolific", releases=summaries)]
+    failing, _ = _artists_provider(
+        releases,
+        get_artists=NotFoundError("missing"),
+    )
+    fallback = await failing.get_all_artists()
+    assert [artist.id for artist in fallback] == ["zvuk:a1", "zvuk:a2"]
+    assert [artist.album_count for artist in fallback] == [1, 1]
+    assert [artist.name for artist in fallback] == ["One", "Two"]
 
-    def fake_get_releases(release_ids: list[str]) -> list[Any]:
-        return [full_releases[release_id] for release_id in release_ids]
+
+async def test_get_all_artists_memoizes_cold_and_warm() -> None:
+    releases = [
+        make_release_raw("r1", "Album One", artists=[make_artist_raw("a1", "One")]),
+    ]
+    artist_one = make_artist_raw(
+        "a1",
+        "One",
+        releases=[make_release_raw("r1", "Album One")],
+    )
+    provider, fake = _artists_provider(
+        releases,
+        get_artists=lambda artist_ids, **kwargs: [artist_one],
+    )
+    cold = await provider.get_all_artists()
+    assert [artist.id for artist in cold] == ["zvuk:a1"]
+    assert provider._memo_get("editorial:artists") is not None
+    assert provider._memo_get("editorial:albums") is not None
+    calls_after_cold = len(fake.calls)
+    assert calls_after_cold > 1
+
+    warm = await provider.get_all_artists()
+    assert [artist.id for artist in warm] == ["zvuk:a1"]
+    assert len(fake.calls) == calls_after_cold
+
+
+async def test_get_all_artists_empty_editorial_pool_skips_artist_lookup() -> None:
+    def get_artists(artist_ids: list[str], *, with_releases: bool = False) -> list[Any]:
+        raise AssertionError("get_artists must not be called without artists")
 
     provider, fake = _provider(
-        get_collection=collection,
-        get_artists=fake_get_artists,
-        get_releases=fake_get_releases,
+        get_editorial_playlist_ids=[],
+        get_artists=get_artists,
     )
-    artists = await provider.get_all_artists()
-    assert len(artists) == 1
-    assert artists[0].album_count == 102
-    assert [album.id for album in artists[0].albums][-2:] == [
-        "zvuk:r100",
-        "zvuk:r101",
-    ]
-    assert get_artists_calls == [
-        {"ids": ["a1"], "releases_limit": 100},
-        {"ids": ["a1"], "releases_limit": 100, "releases_offset": 100},
-    ]
-    get_releases_calls = [
-        args for name, args, _ in fake.calls if name == "get_releases"
-    ]
-    assert [len(args[0]) for args in get_releases_calls] == [50, 50, 2]
-
-
-async def test_get_all_artists_keeps_liked_track_when_release_missing() -> None:
-    collection = SimpleNamespace(
-        artists=[], releases=[], tracks=[SimpleNamespace(id="t1")]
-    )
-    artist = make_artist_raw("a1", "Artist One")
-    release_summary = make_release_raw("r1", "Track Album", artists=[artist])
-    liked_track = make_simple_track(
-        "t1", "Liked Track", artists=[artist], release=release_summary
-    )
-    provider, _ = _provider(
-        get_collection=collection,
-        get_tracks=lambda track_ids: [liked_track] if "t1" in track_ids else [],
-        get_releases=NotFoundError("missing"),
-    )
-    artists = await provider.get_all_artists()
-    assert [artist.id for artist in artists] == ["zvuk:a1"]
-    assert artists[0].album_count == 1
-    album = artists[0].albums[0]
-    assert album.id == "zvuk:r1"
-    assert album.title == "Track Album"
-    assert [track.id for track in album.tracks] == ["zvuk:t1"]
-
-
-async def test_get_all_artists_empty_and_missing_collection() -> None:
-    empty, fake_empty = _provider(
-        get_collection=SimpleNamespace(artists=[], releases=[], tracks=[])
-    )
-    assert await empty.get_all_artists() == []
-    assert [name for name in fake_empty.call_names() if name != "init"] == [
-        "get_collection"
-    ]
-
-    missing, fake_missing = _provider(get_collection=NotFoundError("missing"))
-    assert await missing.get_all_artists() == []
-    assert [name for name in fake_missing.call_names() if name != "init"] == [
-        "get_collection"
-    ]
+    assert await provider.get_all_artists() == []
+    assert "get_artists" not in fake.call_names()
+    assert provider._memo_get("editorial:artists") == []
 
 
 async def test_get_artist_pages_releases_beyond_100() -> None:

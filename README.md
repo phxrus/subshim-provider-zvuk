@@ -8,11 +8,11 @@ installable distribution that registers a `MusicProvider` subclass in the
 `subshim.providers` entry-point group.
 
 The Zvuk implementation searches and resolves tracks, albums and artists,
-supports page-aware search offsets, builds an artist/album/track library
-hierarchy from the user's collection, streams audio, serves cover art, returns
-lyrics, reads and mutates playlists, lists/likes favourite tracks and builds
-similar-songs radio using `zvuk-music[async]==0.6.6`. The package is **not** a
-scaffold and does not raise `NotImplementedError`.
+supports page-aware search offsets, builds an artist list from the editorial
+album pool, streams audio, serves cover art, returns lyrics, reads and mutates
+playlists, lists/likes favourite tracks and builds similar-songs radio using
+`zvuk-music[async]==0.6.6`. The package is **not** a scaffold and does not
+raise `NotImplementedError`.
 
 ## Implemented features
 
@@ -29,7 +29,7 @@ Declared in `ZvukProvider.capabilities`:
 | `cover_art` | Fetch cover art bytes for `zvuk:cover:<src>` ids (and expanded cover URLs). |
 | `lyrics` | Get track lyrics: synced LRC lines with start offsets, or plain text fallback. |
 | `playlists` | List user and editorial playlists and fetch a single playlist with paged tracks; optional `create_playlist`/`update_playlist`/`delete_playlist` overrides (see below). |
-| `library_tracks` | Build the artist → albums → tracks hierarchy from the user's Zvuk collection via `get_all_artists`. |
+| `library_tracks` | Build the artist list with album counts from the editorial album pool via `get_all_artists`. |
 | `starred` | List liked tracks (`get_starred`) and add/remove likes (`star`/`unstar`) on tracks. |
 | `similar_songs` | Get radio tracks for an `artist:`/`album:`/`track:`/`song:` id via Zvuk's two-artist synthesis playlist. |
 
@@ -59,6 +59,14 @@ provider override rather than a declared capability; it needs no new
   can reorder or drop results, so deep offsets may return fewer items than
   requested. Core `SearchResult` has no playlist section, so playlists are
   pageable only through the raw `ZvukAPI.search_block` helper.
+- **Search count enrichment**: `search_all` enriches its album results by
+  fetching full releases with `get_releases` (ids deduped in the request) and
+  mapping each full release to an album, so track counts and tracks are
+  populated; fetched albums are memoized under `album:<id>` for 900 s in the
+  bounded cache. Missing ids and release-fetch failures fall back to the raw
+  search entry without failing the search. Artist results are enriched with
+  `get_artists(ids, with_releases=True)` so `album_count` is populated; they
+  are not memoized under `artist:<id>`. `search_page` is unchanged.
 - **Search limit cap**: all search paths clip the request `limit` to Zvuk's
   server maximum of 100 (`ZVUK_SEARCH_MAX_LIMIT`), so clients that ask for
   more results (for example `albumCount=500`) still receive results instead of
@@ -77,23 +85,23 @@ provider override rather than a declared capability; it needs no new
   variable and cursor names, then parses the response with the library's
   search models.
 - **Library**: Zvuk has no full-catalog artist listing. `get_all_artists`
-  builds artist → albums → tracks from the user's collection and likes:
-  liked artists (with their discographies, paged beyond 100 releases with
-  `releases_offset`), liked releases and liked tracks. Release and track
-  lookups are batched (50 per request), and liked tracks are merged into their
-  release albums. Artists discovered through liked releases or tracks are added
-  to the hierarchy as well. This is the user's collection, not the Zvuk
-  catalog.
+  builds the artist list from the editorial album pool: it groups
+  `_editorial_albums()` by `album.artist_id` in appearance order, fetches the
+  unique artists with `get_artists(raw_ids, with_releases=True)` and converts
+  them with `_to_artist` (so album counts come from their releases). Artists
+  missing from the response, or all artists when the lookup fails, fall back
+  to an `Artist` with the album's artist name and `album_count=1`. The result
+  is memoized under `editorial:artists` for 900 s in the bounded cache. This
+  is derived from the editorial playlists, not the full Zvuk catalog.
 - **Starred**: `get_starred` returns the complete liked-track list from the
   user's collection as full `Track` objects with stable `zvuk:<id>` ids.
   Zvuk's `get_liked_tracks` returns ids only, so the provider resolves them
   via `get_tracks` in batches of 50 and skips missing/unavailable tracks.
   `star` and `unstar` call `like_track`/`unlike_track` with the raw track id
   and are idempotent: liking an already-liked track (or unliking a
-  not-liked one) is a no-op and does not raise. Liked artists remain readable
-  through the collection. Writes were verified against a dedicated test
-  account by liking an unliked track, reading it back and restoring the
-  original liked id set.
+  not-liked one) is a no-op and does not raise. Writes were verified against a
+  dedicated test account by liking an unliked track, reading it back and
+  restoring the original liked id set.
 - **Streams**: `open_stream` gets direct stream URLs from `get_stream_urls`.
   Default quality is `high` (MP3 fallback to `mid`); `mid`/`low` select the
   `mid` stream; `lossless`/`flac` first select `flac` and fall back to `high`
@@ -271,9 +279,8 @@ venv, and runs the read-only smoke (no write flag is passed).
 
 - Zvuk's playlist update mutation does not accept a description/comment, so
   `update_playlist(..., comment=...)` is ignored rather than persisted.
-- The library is the user's collection and likes, not the Zvuk catalog:
-  `get_all_artists` only lists liked artists (plus artists found through liked
-  releases and tracks) and their releases, not every artist available in the
+- `get_all_artists` is limited to artists appearing on albums in the editorial
+  playlist pool (capped at 120 albums), not every artist available in the Zvuk
   catalog.
 - Search offsets past the first 100 results depend on Zvuk's cursor paging,
   which can reorder or drop results between pages; the provider dedupes rows
