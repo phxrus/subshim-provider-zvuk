@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import random
 import re
 import time
@@ -57,6 +59,26 @@ _SIMILAR_SYNTHESIS_TRACK_LIMIT = 50
 
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+)(.*)$")
+
+
+def _decode_base64_cover_src(src: str) -> str | None:
+    """Decode a legacy base64-encoded cover URL, or return ``None``."""
+    candidate = src.strip()
+    if not candidate:
+        return None
+    padded = candidate + "=" * (-len(candidate) % 4)
+    for altchars in (None, b"-_"):
+        try:
+            raw = base64.b64decode(padded, altchars=altchars, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if decoded:
+            return decoded
+    return None
 
 
 def _field(obj: Any, name: str, default: Any = None) -> Any:
@@ -343,7 +365,8 @@ class ZvukProvider(MusicProvider):
             entries=entries,
         )
 
-    def _cover_url(self, src: str) -> str | None:
+    @staticmethod
+    def _direct_cover_url(src: str) -> str | None:
         candidate = src.strip()
         if candidate.startswith("//"):
             candidate = f"https:{candidate}"
@@ -359,6 +382,15 @@ class ZvukProvider(MusicProvider):
         query["size"] = [_COVER_SIZE]
         new_query = urlencode(query, doseq=True)
         return urlunparse(parsed._replace(query=new_query))
+
+    def _cover_url(self, src: str) -> str | None:
+        direct = self._direct_cover_url(src)
+        if direct is not None:
+            return direct
+        decoded = _decode_base64_cover_src(src)
+        if decoded is None:
+            return None
+        return self._direct_cover_url(decoded)
 
     async def _search_block(
         self,

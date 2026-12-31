@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import time
 from types import SimpleNamespace
@@ -46,6 +47,16 @@ from tests.helpers import (
 
 def _http_client(handler: Any) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+_LEGACY_COVER_URL = (
+    "https://cdn-image.zvuk.com/pic?hash=abc123&size={size}&type=release"
+)
+
+
+def _legacy_cover_id(src: str = _LEGACY_COVER_URL) -> str:
+    encoded = base64.b64encode(src.encode("utf-8")).decode("ascii")
+    return f"zvuk:cover:{encoded}"
 
 
 def test_resolve_token_prefers_config_then_extra_then_env(
@@ -263,6 +274,81 @@ async def test_cover_accepts_https_cdn_url_and_cover_prefix() -> None:
     assert data == b"png"
     assert requests[0].url.host == "cdn.zvuk.com"
     assert requests[0].url.params["size"] == "1000x1000"
+
+
+@pytest.mark.parametrize(
+    "cover_id",
+    [
+        _legacy_cover_id(),
+        _legacy_cover_id(
+            "https://cdn-image.zvuk.com/pic?hash=abc123&size=50x50&type=release"
+        ),
+        f"zvuk:cover:https://cdn-image.zvuk.com/pic?hash=abc123&size={{size}}&type=release",
+    ],
+    ids=["legacy-template", "legacy-explicit-size", "raw-url"],
+)
+async def test_cover_accepts_legacy_base64_and_raw_url_ids(cover_id: str) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            content=b"image-bytes",
+            headers={"Content-Type": "image/jpeg"},
+        )
+
+    http = _http_client(handler)
+    provider = ZvukProvider({"token": "tok"}, http_client=http)
+    try:
+        assert await provider.get_cover(cover_id) == b"image-bytes"
+    finally:
+        await provider.close()
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.url.scheme == "https"
+    assert request.url.host == "cdn-image.zvuk.com"
+    assert request.url.path == "/pic"
+    assert dict(request.url.params) == {
+        "hash": "abc123",
+        "size": "1000x1000",
+        "type": "release",
+    }
+
+
+@pytest.mark.parametrize(
+    "cover_id",
+    [
+        _legacy_cover_id("not a url"),
+        _legacy_cover_id("https://evil.example/image.jpg"),
+        f"zvuk:cover:{base64.b64encode(b'\\xff\\xfe').decode('ascii')}",
+        "zvuk:cover:!!!not-base64!!!",
+        "zvuk:cover:aGVsbG8",
+    ],
+    ids=[
+        "base64-non-url",
+        "base64-non-zvuk-url",
+        "base64-invalid-utf8",
+        "invalid-base64",
+        "base64-unpadded-non-url",
+    ],
+)
+async def test_cover_rejects_malformed_legacy_base64_and_url(
+    cover_id: str,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=b"never")
+
+    http = _http_client(handler)
+    provider = ZvukProvider({"token": "tok"}, http_client=http)
+    try:
+        assert await provider.get_cover(cover_id) is None
+    finally:
+        await provider.close()
+    assert requests == []
 
 
 @pytest.mark.parametrize(
