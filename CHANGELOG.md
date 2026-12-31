@@ -4,6 +4,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Empty or whitespace-only queries in `search` and `search_all` now return an
+  empty result without calling upstream, mirroring `search_page`; this stops
+  the core `_check_upstreams` startup probe from triggering a 400 and
+  `upstream_unhealthy` warning for the Zvuk provider (item 385).
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
