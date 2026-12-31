@@ -15,6 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   the same Zvuk host allowlist and `size=1000x1000` substitution as raw URL
   ids. Malformed base64, invalid UTF-8, non-URL payloads and non-Zvuk hosts
   return `None`, while new raw URL ids behave unchanged.
+- Track `album_id`/`artist_id` are now emitted as raw upstream Zvuk ids
+  instead of provider-prefixed ids (album `artist_id` remains provider-prefixed
+  per the core Album contract), and `get_album`/`get_artist` accept raw, legacy
+  `zvuk:<id>` and canonical `zvuk:album:<id>`/`zvuk:artist:<id>` forms, so
+  core's canonical id prefixes no longer produce double-prefixed ids
+  (item 386).
 
 ## [0.3.0] - 2026-12-31
 

@@ -106,8 +106,8 @@ async def test_search_maps_tracks_and_passes_track_only_flags() -> None:
     assert first.title == "Song One"
     assert first.artist == "Artist One, Artist Two"
     assert first.album == "Album One"
-    assert first.album_id == "zvuk:10"
-    assert first.artist_id == "zvuk:20"
+    assert first.album_id == "10"
+    assert first.artist_id == "20"
     assert first.album_artist == "Artist One, Artist Two"
     assert first.duration_seconds == 210
     assert first.year == 2020
@@ -264,10 +264,13 @@ async def test_search_all_enriches_albums_and_artists_and_memoizes_albums() -> N
     assert [album.id for album in result.albums] == ["zvuk:10"]
     assert result.albums[0].title == "Album One"
     assert result.albums[0].track_count == 2
+    assert result.albums[0].artist_id == "zvuk:20"
     assert [track.id for track in result.albums[0].tracks] == [
         "zvuk:101",
         "zvuk:102",
     ]
+    assert [track.album_id for track in result.albums[0].tracks] == ["10", "10"]
+    assert [track.artist_id for track in result.albums[0].tracks] == ["20", "20"]
     assert [artist.id for artist in result.artists] == ["zvuk:20"]
     assert result.artists[0].album_count == 3
     assert release_calls == [["10"]]
@@ -350,6 +353,8 @@ async def test_get_track_strips_prefix_and_handles_not_found() -> None:
     track = await provider.get_track("zvuk:100")
     assert track is not None
     assert track.id == "zvuk:100"
+    assert track.album_id == "10"
+    assert track.artist_id == "20"
     assert fake.calls[1] == ("get_track", ("100",), {})
 
     assert await provider.get_track("") is None
@@ -461,13 +466,27 @@ async def test_get_album_maps_release_and_tracks() -> None:
     assert [t.id for t in album.tracks] == ["zvuk:101", "zvuk:102"]
     assert [t.track_number for t in album.tracks] == [1, 2]
     assert album.tracks[0].album == "Album One"
-    assert album.tracks[0].album_id == "zvuk:10"
+    assert album.tracks[0].album_id == "10"
+    assert album.tracks[0].artist_id == "20"
     assert album.tracks[0].cover_url == "zvuk:cover:/static/album.jpg"
     assert fake.calls[1] == ("get_release", ("10",), {})
 
     assert await provider.get_album("") is None
     missing, _ = _provider(get_release=NotFoundError("missing"))
     assert await missing.get_album("zvuk:404") is None
+
+
+@pytest.mark.parametrize(
+    "album_id",
+    ["10", "zvuk:10", "album:10", "zvuk:album:10", "zvuk:album:zvuk:10"],
+)
+async def test_get_album_accepts_canonical_prefixed_ids(album_id: str) -> None:
+    release = make_release_raw(release_id="10", title="Album One")
+    provider, fake = _provider(get_release=release)
+    album = await provider.get_album(album_id)
+    assert album is not None
+    assert album.id == "zvuk:10"
+    assert fake.calls[1] == ("get_release", ("10",), {})
 
 
 async def test_get_artist_maps_releases_with_track_lists() -> None:
@@ -498,6 +517,7 @@ async def test_get_artist_maps_releases_with_track_lists() -> None:
     assert len(artist.albums) == 1
     album = artist.albums[0]
     assert album.id == "zvuk:10"
+    assert album.artist_id == "zvuk:20"
     assert [t.id for t in album.tracks] == ["zvuk:101", "zvuk:102"]
     assert fake.calls[1] == (
         "get_artists",
@@ -512,6 +532,23 @@ async def test_get_artist_maps_releases_with_track_lists() -> None:
     assert fake_empty.call_names().count("get_releases") == 0
     missing, _ = _provider(get_artists=NotFoundError("missing"))
     assert await missing.get_artist("zvuk:404") is None
+
+
+@pytest.mark.parametrize(
+    "artist_id",
+    ["20", "zvuk:20", "artist:20", "zvuk:artist:20", "zvuk:artist:zvuk:20"],
+)
+async def test_get_artist_accepts_canonical_prefixed_ids(artist_id: str) -> None:
+    artist_raw = make_artist_raw("20", "Artist One")
+    provider, fake = _provider(get_artists=[artist_raw], get_releases=[])
+    artist = await provider.get_artist(artist_id)
+    assert artist is not None
+    assert artist.id == "zvuk:20"
+    assert fake.calls[1] == (
+        "get_artists",
+        (["20"],),
+        {"with_releases": True, "releases_limit": 100},
+    )
 
 
 async def test_get_artist_uses_popular_track_count_when_present() -> None:
@@ -556,6 +593,8 @@ async def test_search_page_slices_sections_with_fixed_limit() -> None:
         album_offset=1,
     )
     assert [track.id for track in result.tracks] == ["zvuk:1001", "zvuk:1002"]
+    assert [track.album_id for track in result.tracks] == ["10", "10"]
+    assert [track.artist_id for track in result.tracks] == ["20", "20"]
     assert [artist.id for artist in result.artists] == ["zvuk:2001", "zvuk:2002"]
     assert [album.id for album in result.albums] == ["zvuk:3001", "zvuk:3002"]
     assert isinstance(result.tracks[0], Track)
@@ -1161,6 +1200,8 @@ async def test_get_playlist_hydrates_tracks_with_paging() -> None:
     assert playlist.duration_seconds == 9000
     assert len(playlist.entries) == 52
     assert playlist.entries[0].id == "zvuk:1"
+    assert playlist.entries[0].album_id == "10"
+    assert playlist.entries[0].artist_id == "20"
     assert playlist.entries[-1].title == "Song 52"
     track_calls = [call for call in fake.calls if call[0] == "get_playlist_tracks"]
     assert [call[2]["offset"] for call in track_calls] == [0, 50]
@@ -1833,15 +1874,15 @@ async def test_similar_songs_artist_uses_related_artist_and_synthesis() -> None:
     assert all(track.provider == "zvuk" for track in tracks)
     assert tracks[0].title == "Model Track"
     assert tracks[0].artist == "Artist One"
-    assert tracks[0].artist_id == "zvuk:20"
+    assert tracks[0].artist_id == "20"
     assert tracks[0].album == "Album One"
-    assert tracks[0].album_id == "zvuk:10"
+    assert tracks[0].album_id == "10"
     dict_track = tracks[1]
     assert dict_track.title == "Dict Track"
     assert dict_track.artist == "Artist Two"
-    assert dict_track.artist_id == "zvuk:21"
+    assert dict_track.artist_id == "21"
     assert dict_track.album == "Dict Album"
-    assert dict_track.album_id == "zvuk:r20"
+    assert dict_track.album_id == "r20"
     assert dict_track.year == 2021
     assert dict_track.cover_url == "zvuk:cover:/static/dict.jpg"
 
