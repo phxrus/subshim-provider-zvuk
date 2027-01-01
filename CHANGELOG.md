@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ids and cache keys no longer depend on an unresolved `{size}` placeholder.
   Fetching still accepts legacy raw ids containing `{size}` and legacy
   base64-encoded `zvuk:cover:<base64>` ids, resolving both to
-  `size=1000x1000`; malformed ids still return `None` (item 401).
+  `size=1000x1000`; malformed ids still return `None` (item 401, PR #20).
 
 ## [0.3.1] - 2026-12-31
 
