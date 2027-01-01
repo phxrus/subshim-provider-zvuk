@@ -38,6 +38,8 @@ from subshim_provider_zvuk.api import (
 from subshim_provider_zvuk.provider import ZvukProvider
 from tests.helpers import (
     FakeZvukClient,
+    make_artist_raw,
+    make_release_raw,
     make_raw_search_item,
     make_search,
     make_stream,
@@ -52,6 +54,7 @@ def _http_client(handler: Any) -> httpx.AsyncClient:
 _LEGACY_COVER_URL = (
     "https://cdn-image.zvuk.com/pic?hash=abc123&size={size}&type=release"
 )
+_CONCRETE_COVER_URL = _LEGACY_COVER_URL.replace("{size}", "1000x1000")
 
 
 def _legacy_cover_id(src: str = _LEGACY_COVER_URL) -> str:
@@ -317,6 +320,92 @@ async def test_cover_accepts_legacy_base64_and_raw_url_ids(cover_id: str) -> Non
 
 
 @pytest.mark.parametrize(
+    ("cover_id", "expected_path", "expected_params"),
+    [
+        (
+            f"zvuk:cover:{_LEGACY_COVER_URL}",
+            "/pic",
+            {"hash": "abc123", "size": "1000x1000", "type": "release"},
+        ),
+        (
+            "zvuk:cover:https://cdn-image.zvuk.com/pic?hash=abc123&size=50x50&type=release",
+            "/pic",
+            {"hash": "abc123", "size": "1000x1000", "type": "release"},
+        ),
+        (
+            "zvuk:cover:https://cdn-image.zvuk.com/pic?hash=abc123&type=release",
+            "/pic",
+            {"hash": "abc123", "size": "1000x1000", "type": "release"},
+        ),
+        (
+            "zvuk:cover:https://cdn-image.zvuk.com/pic/{size}/abc.jpg",
+            "/pic/1000x1000/abc.jpg",
+            {"size": "1000x1000"},
+        ),
+        (
+            _legacy_cover_id(_LEGACY_COVER_URL),
+            "/pic",
+            {"hash": "abc123", "size": "1000x1000", "type": "release"},
+        ),
+    ],
+    ids=[
+        "raw-template",
+        "raw-explicit-size",
+        "raw-no-size",
+        "raw-path-placeholder",
+        "legacy-base64-template",
+    ],
+)
+async def test_cover_fetch_resolves_size_variants_and_legacy_base64(
+    cover_id: str,
+    expected_path: str,
+    expected_params: dict[str, str],
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=b"image-bytes")
+
+    http = _http_client(handler)
+    provider = ZvukProvider({"token": "tok"}, http_client=http)
+    try:
+        assert await provider.get_cover(cover_id) == b"image-bytes"
+    finally:
+        await provider.close()
+    assert len(requests) == 1
+    assert requests[0].url.path == expected_path
+    assert dict(requests[0].url.params) == expected_params
+
+
+async def test_emitted_cover_ids_resolve_size_placeholder_and_are_stable() -> None:
+    release = make_release_raw(image_src=_LEGACY_COVER_URL)
+    artist = make_artist_raw(image_src=_LEGACY_COVER_URL)
+    fake = FakeZvukClient(
+        init=None,
+        search=make_search(tracks=[make_track_raw(release=release)]),
+        get_release=release,
+        get_artists=[artist],
+    )
+    provider = ZvukProvider({"token": "tok"}, client=fake)
+    expected = f"zvuk:cover:{_CONCRETE_COVER_URL}"
+
+    first = (await provider.search("q"))[0]
+    again = (await provider.search("q"))[0]
+    album = await provider.get_album("10")
+    artist_result = await provider.get_artist("20")
+
+    assert first.cover_url == expected
+    assert "{size}" not in first.cover_url
+    assert again.cover_url == first.cover_url
+    assert album is not None
+    assert album.cover_url == expected
+    assert artist_result is not None
+    assert artist_result.cover_url == expected
+    assert artist_result.artist_image_url == expected
+
+
+@pytest.mark.parametrize(
     "cover_id",
     [
         _legacy_cover_id("not a url"),
@@ -358,6 +447,7 @@ async def test_cover_rejects_malformed_legacy_base64_and_url(
         "zvuk:",
         "zvuk:cover:",
         "zvuk:cover:https://evil.example/image.jpg",
+        "zvuk:cover:https://evil.example/pic?size={size}&type=release",
         "cover:not-a-url",
     ],
 )

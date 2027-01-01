@@ -4,6 +4,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Emitted Zvuk cover art ids now resolve the upstream `{size}` template
+  placeholder to the concrete default `size=1000x1000`, so cached `coverArt`
+  ids and cache keys no longer depend on an unresolved `{size}` placeholder.
+  Fetching still accepts legacy raw ids containing `{size}` and legacy
+  base64-encoded `zvuk:cover:<base64>` ids, resolving both to
+  `size=1000x1000`; malformed ids still return `None` (item 401).
+
 ## [0.3.1] - 2026-12-31
 
 ### Fixed

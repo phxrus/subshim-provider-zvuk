@@ -113,10 +113,14 @@ provider override rather than a declared capability; it needs no new
   fetches also send Referer (`https://zvuk.com/`) and no token; cover fetches
   send neither a token nor Referer (both get HTTP 403 on covers, and a cover
   fetch works without a configured token).
-- **Covers**: cover references are `zvuk:cover:<src>`; relative paths are
-  resolved against `https://zvuk.com` and only `zvuk.com` and `*.zvuk.com`
-  hosts are accepted. A `size=1000x1000` query parameter is set. HTTP 400/403/404
-  cover responses return `None`.
+- **Covers**: cover references are `zvuk:cover:<src>`; the `{size}`
+  placeholder in Zvuk cover URLs is resolved to `size=1000x1000` when the id
+  is emitted, so cached ids and cache keys are concrete. Raw ids that still
+  contain `{size}` and legacy base64-encoded `zvuk:cover:<base64>` ids are
+  accepted and resolved to the same size on fetch; relative paths are resolved
+  against `https://zvuk.com` and only `zvuk.com` and `*.zvuk.com` hosts are
+  accepted. A `size=1000x1000` query parameter is set. HTTP 400/403/404 cover
+  responses return `None`.
 - **Playlists**: `get_playlists` combines user playlists and editorial
   playlists (user ids first, then editorial, deduped). A missing source does
   not fail the other one.

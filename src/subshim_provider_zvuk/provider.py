@@ -40,6 +40,7 @@ __all__ = ["ZvukProvider"]
 _PLAYLIST_PAGE_SIZE = 50
 _PLAYLIST_MAX_PAGES = 200
 _COVER_SIZE = "1000x1000"
+_COVER_SIZE_PLACEHOLDER = "{size}"
 _SEARCH_PAGE_SIZE = ZVUK_SEARCH_MAX_LIMIT
 _SEARCH_MAX_PAGES = 50
 _RELEASE_MEMO_TTL_SECONDS = 900.0
@@ -59,6 +60,11 @@ _SIMILAR_SYNTHESIS_TRACK_LIMIT = 50
 
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+)(.*)$")
+
+
+def _resolve_cover_size(src: str) -> str:
+    """Replace Zvuk's ``{size}`` cover placeholder with the concrete size."""
+    return src.replace(_COVER_SIZE_PLACEHOLDER, _COVER_SIZE)
 
 
 def _decode_base64_cover_src(src: str) -> str | None:
@@ -186,7 +192,7 @@ class ZvukProvider(MusicProvider):
     def _cover_ref(self, src: str | None) -> str | None:
         if not src:
             return None
-        return f"{self.id}:cover:{src}"
+        return f"{self.id}:cover:{_resolve_cover_size(src)}"
 
     def _artists_str(self, raw_artists: Any, fallback: Any = None) -> str:
         names: list[str] = []
@@ -389,7 +395,7 @@ class ZvukProvider(MusicProvider):
 
     @staticmethod
     def _direct_cover_url(src: str) -> str | None:
-        candidate = src.strip()
+        candidate = _resolve_cover_size(src.strip())
         if candidate.startswith("//"):
             candidate = f"https:{candidate}"
         elif candidate.startswith("/"):
